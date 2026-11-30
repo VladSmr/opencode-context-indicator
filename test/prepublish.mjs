@@ -1,5 +1,5 @@
 /**
- * prepublish.mjs — fast gate (<30 s) run automatically by `npm publish`.
+ * prepublish.mjs - fast gate (<30 s) run automatically by `npm publish`.
  *
  * Checks performed:
  *   (a) tarball composition (base files + lib/ + docs/ + dist/, no dev artifacts)
@@ -7,10 +7,13 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T51 (142 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T61, T57l (164 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
- *       randomized invariant test and a 120-step merge/evict soak) and the
- *       recursive V1 subagent walk (caps, diamond, waves, failures)
+ *       randomized invariant test and a 120-step merge/evict soak), the
+ *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
+ *       recursive family aggregation (B19: multi-level BFS, depth/session caps,
+ *       truncation flags, cycle guards, phantom filter, family category sums,
+ *       per-child rows, whole-family worst%, session-cap dedup)
  *   (e) corporate-identifier scan (lib/, gui/, test/ and the published surface)
  *   (f) non-English scan - no non-ASCII letters (any language other than
  *       English) anywhere in the published surface or the test tree
@@ -60,7 +63,7 @@ process.on("exit", cleanupTempArtifacts);
 const pass  = (msg) => console.log(`  ✓ ${msg}`);
 
 // ---------------------------------------------------------------------------
-// (a) tarball composition — verified by package.json "files" field, which
+// (a) tarball composition - verified by package.json "files" field, which
 // is npm's authoritative source.  No platform-specific command capture needed.
 // ---------------------------------------------------------------------------
 console.log("\n(a) Tarball composition...");
@@ -173,7 +176,7 @@ if (missingExports.length) {
 pass(`tarball: ${[...fileMembers].join(", ")} (${fileMembers.size} members, no dev artifacts)`);
 
 // ---------------------------------------------------------------------------
-// (b) TUI sources — no JSX, no pragma, host-bridgeable imports
+// (b) TUI sources - no JSX, no pragma, host-bridgeable imports
 //
 // OpenCode installs npm plugins inside a `node_modules` tree, where the host
 // SKIPS the Solid/Babel JSX transform (sourceFilter in
@@ -196,7 +199,7 @@ pass(`tarball: ${[...fileMembers].join(", ")} (${fileMembers.size} members, no d
 // as an executable with correct platform semantics (ELF/exe), identically on
 // Windows and Linux. The old code ran `node node_modules/esbuild/bin/esbuild`,
 // which works on Windows (JS shim) but fails on Linux where that path is the
-// native ELF binary — node then parses it as JS and throws
+// native ELF binary - node then parses it as JS and throws
 // `SyntaxError: Invalid or unexpected token`.
 // ---------------------------------------------------------------------------
 console.log("\n(b) TUI sources: no JSX, no pragma, host-bridgeable imports...");
@@ -255,7 +258,7 @@ for (const rel of tuiSources) {
   );
   if (pragmaAt >= 0) {
     fatal(
-      `${rel}:${pragmaAt + 1}: JSX pragma found — the TUI surface must stay ` +
+      `${rel}:${pragmaAt + 1}: JSX pragma found - the TUI surface must stay ` +
         `JSX-free (see lib/tui-h.ts)`,
     );
   }
@@ -291,7 +294,7 @@ for (const rel of tuiSources) {
     // test/e2e-tui.mjs Check C).
     if (isRelative(spec) && !hasFileExtension(spec)) {
       fatal(
-        `${rel}: relative import "${spec}" has no file extension — the host ` +
+        `${rel}: relative import "${spec}" has no file extension - the host ` +
           `rewrite walk does not resolve extensionless imports, so that file ` +
           `would keep a literal jsx-runtime import and break npm installs. ` +
           `Write "${spec}.ts" (or .js).`,
@@ -303,7 +306,7 @@ for (const rel of tuiSources) {
 }
 if (jsxRuntimeImports === 0) {
   fatal(
-    `no static "@opentui/solid/jsx-runtime" import in any TUI source — ` +
+    `no static "@opentui/solid/jsx-runtime" import in any TUI source - ` +
       `lib/tui-h.ts must import it literally so the host can rewrite it`,
   );
 }
@@ -313,16 +316,16 @@ pass(
 );
 
 // ---------------------------------------------------------------------------
-// (c) resolve chain — what the TUI sources import, and where it comes from
+// (c) resolve chain - what the TUI sources import, and where it comes from
 //
 // The TUI surface must get @opentui/solid/jsx-runtime, solid-js and
 // @opencode/plugin/tui from the HOST (one shared instance each) and every
 // other import from node builtins or a file we ship. resolve-bridge.cjs walks
 // the actual sources, so a new import cannot silently escape the gate.
 // ---------------------------------------------------------------------------
-console.log("\n(c) resolve chain — host-bridged modules + local imports...");
+console.log("\n(c) resolve chain - host-bridged modules + local imports...");
 {
-  // FIX Critical: execSync has NO { args } option — use spawnSync.
+  // FIX Critical: execSync has NO { args } option - use spawnSync.
   // resolve-bridge.cjs is self-contained (uses CJS __dirname internally).
   const bridgeScript = join(repoRoot, "test", "resolve-bridge.cjs");
   const r = spawnSync(process.execPath, [bridgeScript], {
@@ -344,18 +347,18 @@ console.log("\n(c) resolve chain — host-bridged modules + local imports...");
 }
 
 // ---------------------------------------------------------------------------
-// (d) unit harness T1–T12 + T13+ (contributors.js extraction)
+// (d) unit harness T1—T12 + T13+ (contributors.js extraction)
 // ---------------------------------------------------------------------------
-console.log("\n(d) Unit harness T1–T12 + T13+...");
+console.log("\n(d) Unit harness T1—T12 + T13+...");
 
-// FIX Major 3 (env-gate): use an ISOLATED state file — never touch the live
+// FIX Major 3 (env-gate): use an ISOLATED state file - never touch the live
 // <tmpdir>/opencode-context-indicator-state.json.  Both index.js and tui.ts
 // honour OPENCODE_CONTEXT_INDICATOR_STATE_FILE.  We write the seed BEFORE
 // import so hydrateModelLimitsFromState() finds it at parse time.
 // No backup/restore of the live file is needed.
 const HARNESS_STATE = join(tmpdir(), "oci-prepublish-state.json");
 
-// Seed data — must yield >= 4 valid model-limit entries for T1.
+// Seed data - must yield >= 4 valid model-limit entries for T1.
 // NOTE: seed usable/limit may be OLD persisted values (some written with a
 // different reserve share). hydrateModelLimitsFromState() only reads `limit` and
 // re-derives the ceiling with the CURRENT formula, so a seed is accepted when
@@ -444,7 +447,7 @@ const seedState = {
     categories:{user:1,assistant:1,reasoning:0,toolArgs:0,system:1,toolSchemas:1,other:1},
     updatedAt:"2026-09-29T18:00:00.000Z",
   },
-  // Extra sessions: 5 valid models (alpha,beta,gamma,theta,delta) ≥ T1's >=4
+  // Extra sessions: 5 valid models (alpha,beta,gamma,theta,delta) — T1's >=4
   ses_EXT_A: {
     sessionID:"ses_EXT_A",parentID:null,role:"main",agent:"code_critic",
     model:"Claude-3.5-Sonnet",providerID:"anthropic",ctx:200000,input:199000,
@@ -462,7 +465,7 @@ const seedState = {
     updatedAt:"2026-09-29T15:30:00.000Z",
   },
   // T17 (tombstone prune): dates computed at seed time so the test is immune
-  // to suite aging. Unique model names — these entries must never win the
+  // to suite aging. Unique model names - these entries must never win the
   // freshest-wins limit seeding for a model another test asserts on.
   ses_T17_OLD: {
     sessionID:"ses_T17_OLD",parentID:null,role:"main",agent:null,
@@ -537,6 +540,9 @@ const check = (name, fn) => {
   catch (e) { console.error(`  ✗ ${name}: ${e.message}`); failed++; }
 };
 const assert = (cond, msg) => { if (!cond) throw new Error(msg || "assertion failed"); };
+// busy-wait: enough for the 5ms clock-tick gate inside session.compacted to
+// see the lastCompactionHookAt gap.  Used by B9 tests (T52–T55).
+const wait = (ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) {} };
 
 const mockCtx = { session: { get: async () => ({}), context: async () => ({data: null}) } };
 
@@ -650,7 +656,7 @@ check("T10 uniform candidates -> 170k, no spread warning", () => {
   assert(!cap10.errs.some((l)=>l.includes("model-epsilon")));
 });
 
-// T11: usable > limit (300k/200k) — impossible, dropped.
+// T11: usable > limit (300k/200k) - impossible, dropped.
 mod.modelLimits.clear();
 capture(() => mod.hydrateModelLimitsFromState());
 check("T11 usable > limit is dropped", () => {
@@ -671,7 +677,7 @@ if (failed) fatal(`${failed} unit test(s) failed`);
 pass(`all ${ranChecks} unit checks passed`);
 
 // ---------------------------------------------------------------------------
-// T13+ — lib/contributors.js pure-helper tests + new formula cases
+// T13+ - lib/contributors.js pure-helper tests + new formula cases
 // ---------------------------------------------------------------------------
 
 // Import the new lib/contributors.js helpers directly (plain ESM, no TS).
@@ -741,7 +747,7 @@ check("T13e measureContributors: HH:MM ref from message time.created", () => {
     { type: "assistant", content: [{ type: "text", text: "hello world" }], time: { created: 1728395130000 } },
   ];
   const result = contrib.measureContributors(msgs);
-  // Timezone-dependent — just check the format (HH:MM, 2 digits each)
+  // Timezone-dependent - just check the format (HH:MM, 2 digits each)
   assert(/^\d{2}:\d{2}$/.test(result[0]?.ref || ""), `expected HH:MM, got ${result[0]?.ref}`);
 });
 
@@ -956,7 +962,7 @@ check("T16i reserveFor: non-finite window returns null", () => {
 
 check("T17 state tombstone prune: month-old entries drop, fresh survive", () => {
   // Isolation: earlier writeStateFile calls in this suite (T2/T3/T8) may have
-  // already pruned ses_T17_OLD via their own writes — re-seed the pair so this
+  // already pruned ses_T17_OLD via their own writes - re-seed the pair so this
   // check proves the prune on its own write, not a leftover from an earlier
   // one. Dates were computed at seed time (40d / 1d ago).
   const cur = read();
@@ -1064,6 +1070,649 @@ check("T51 future-updatedAt clamp: pin removed, family evictable again", () => {
   );
 });
 
+// ---------------------------------------------------------------------------
+// B9 preCompaction snapshot -- the compaction hook is the PRIMARY capture;
+// the trailing session.compacted event is a fallback (own counters, then
+// persisted borrow), the "nothing measured -> no field" house rule,
+// writeStateFile preservation across subsequent writes, and /cx line rendering.
+// Uses wait() (module-level), mockCtx (module-level), read()/writeFileSync().
+//
+// Quiescence note: check() invokes fn() synchronously and does NOT await async
+// bodies, so async checks would keep mutating the shared harness state file
+// (T56 rewrites it with raw fixtures) while LATER sections execute -- that race
+// dropped T20c's ses_T20C entry mid-window. The whole section therefore runs
+// under one top-level await via b9Check(): strictly sequential, the module is
+// quiescent again before the harness proceeds.
+// ---------------------------------------------------------------------------
+const b9Check = (name, fn) => {
+  ranChecks++;
+  return Promise.resolve()
+    .then(fn)
+    .then(() => { console.log(`  ✓ ${name}`); })
+    .catch((e) => { console.error(`  ✗ ${name}: ${e.message}`); failed++; });
+};
+
+// T52 -- event fallback: when this instance did not see the compaction hook,
+// its own pre-compaction counters (mirrored step.ended) become the snapshot.
+// A ctx.session.context read would be post-compaction here and is therefore
+// never used.
+await b9Check("T52 event fallback: pre-compaction counters become preCompaction", async () => {
+  // Seed a state entry so the session has been measured.
+  mod.lastKnownCtxCache.set("ses_B9_T52", 9000);
+  mod.lastKnownInputCache.set("ses_B9_T52", 8800);
+  mod.lastKnownReasoningCache.set("ses_B9_T52", 100);
+  mod.writeStateFile("ses_B9_T52", "model-alpha", "test-provider", 8800, 9000, 100);
+  wait(5);
+  await mod.handleV2Event(mockCtx, {
+    type: "session.compacted",
+    id: "evt52",
+    data: { sessionID: "ses_B9_T52" },
+  });
+  const e = read().ses_B9_T52;
+  assert(e.preCompaction != null, "preCompaction must be written");
+  assert(e.preCompaction.ctx === 9000, `ctx from pre-compaction counters, got ${e.preCompaction.ctx}`);
+  assert(e.preCompaction.input === 8800, `input from counters, got ${e.preCompaction.input}`);
+  assert(e.preCompaction.reasoning === 100, `reasoning from counters, got ${e.preCompaction.reasoning}`);
+  assert(e.preCompaction.source === "event-snapshot", `event fallback source tag, got ${e.preCompaction.source}`);
+  assert(typeof e.preCompaction.capturedAt === "string", "capturedAt is an ISO string");
+});
+
+// T53 -- no-op guard: a compaction event on a session that has NEVER been measured
+// (no in-memory counters AND no persisted entry with ctx > 0) writes NO entry
+// and NO preCompaction field -- no fake baseline.
+await b9Check("T53 no-op guard: unmeasured session has no preCompaction field", async () => {
+  const t53Ctx = {
+    session: {
+      context: async () => ({ data: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }),
+    },
+  };
+  // ses_B9_T53 has no state entry at all.
+  const snapBefore = read();
+  assert(!Object.prototype.hasOwnProperty.call(snapBefore, "ses_B9_T53"), "ses_B9_T53 must not exist yet");
+  wait(5);
+  await mod.handleV2Event(t53Ctx, {
+    type: "session.compacted",
+    id: "evt53",
+    data: { sessionID: "ses_B9_T53" },
+  });
+  const e = read().ses_B9_T53;
+  assert(!e, "no state entry invented for a completely unmeasured session");
+});
+
+// T54 -- writeStateFile preservation: a write with no preCompaction option does
+// NOT clobber an existing preCompaction field; only a fresh snapshot replaces it.
+check("T54 writeStateFile preserves preCompaction and never clobbers with null", () => {
+  // First write: carry in a preCompaction.
+  mod.writeStateFile("ses_B9_T54", "model-alpha", "test-provider", 5000, 5000, 0, {
+    preCompaction: {
+      ctx: 10000,
+      input: 9500,
+      reasoning: 200,
+      cacheRead: null,
+      cacheWrite: null,
+      capturedAt: new Date().toISOString(),
+      source: "compaction-hook",
+    },
+  });
+  const first = read().ses_B9_T54;
+  assert(first.preCompaction && first.preCompaction.ctx === 10000, "preCompaction written");
+
+  // Second write: no preCompaction option at all (simulating step.ended / idle
+  // write after compaction). The field must survive.
+  mod.writeStateFile("ses_B9_T54", "model-alpha", "test-provider", 4800, 4800, 0);
+  const second = read().ses_B9_T54;
+  assert(second.preCompaction && second.preCompaction.ctx === 10000, "preCompaction preserved after a write with no option");
+
+  // A third write also preserves (writeStateFile uses opts?.preCompaction guard).
+  const prevSnapshot = second.preCompaction;
+  mod.writeStateFile("ses_B9_T54", "model-alpha", "test-provider", 4700, 4700, 0);
+  const third = read().ses_B9_T54;
+  assert(third.preCompaction && third.preCompaction.ctx === prevSnapshot.ctx, "still preserved across null-free writes");
+});
+
+// T55 -- a newer compaction REPLACES the preCompaction with fresh values and
+// a refreshed capturedAt / source (not accumulated, not merged).
+await b9Check("T55 newer compaction replaces preCompaction with fresh pre-values", async () => {
+  // First compaction: preCompaction shows 10k.
+  mod.writeStateFile("ses_B9_T55", "model-alpha", "test-provider", 5000, 5000, 0, {
+    preCompaction: {
+      ctx: 10000,
+      input: 9500,
+      reasoning: 0,
+      cacheRead: null,
+      cacheWrite: null,
+      capturedAt: new Date().toISOString(),
+      source: "compaction-hook",
+    },
+  });
+  // Session continues, context grows.
+  mod.lastKnownCtxCache.set("ses_B9_T55", 12000);
+  mod.lastKnownInputCache.set("ses_B9_T55", 11500);
+  mod.writeStateFile("ses_B9_T55", "model-alpha", "test-provider", 11500, 12000, 0);
+  const preSecond = read().ses_B9_T55;
+  assert(preSecond.preCompaction && preSecond.preCompaction.ctx === 10000, "pre-second compaction still has first snapshot");
+
+  // Second compaction: preCompaction shows 12k.
+  const t55Ctx = {
+    session: {
+      context: async () => ({
+        data: [
+          { role: "user", content: [{ type: "text", text: "x".repeat(40) }] },
+          {
+            role: "assistant",
+            content: [{ type: "text", text: "y".repeat(40) }],
+            usage: { totalTokens: 12000, promptTokens: 11000 },
+          },
+        ],
+      }),
+    },
+  };
+  wait(5);
+  await mod.handleV2Event(t55Ctx, {
+    type: "session.compacted",
+    id: "evt55",
+    data: { sessionID: "ses_B9_T55" },
+  });
+  const after = read().ses_B9_T55;
+  assert(after.preCompaction && after.preCompaction.ctx === 12000, `replaced with fresh pre-values (12000), got ${after.preCompaction?.ctx}`);
+  assert(after.preCompaction.source === "event-snapshot", "event fallback source on second compaction");
+  assert(after.preCompaction.capturedAt !== preSecond.preCompaction.capturedAt, "capturedAt refreshed on second compaction");
+});
+
+// T56 -- /cx renders the preCompaction line only when the field exists;
+// percentage is shown when usable > 0, omitted when the window is unknown.
+await b9Check("T56 /cx preCompaction: line only when field exists, % only when limit known", async () => {
+  // localFmt mirrors lib/format.js fmt() for use here (formatMod is not
+  // imported until T28g, which runs after the B19 block).
+  const localFmt = (n) => {
+    if (!Number.isFinite(n)) return "0";
+    const abs = Math.abs(n);
+    if (abs >= 999_950) return `${(n / 1e6).toFixed(1)}M`;
+    return abs >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.round(n));
+  };
+
+  // Case A: usable > 0 (ses_MAIN is seeded with usable=445645 from model-alpha).
+  // Patch its state file entry to carry preCompaction with a capture-time denom
+  // (16000). The percentage MUST come from that denom (8000/16000 = 50%), not
+  // from the current usable window (8000/445645 ~= 2%): a regression to the
+  // current window would miss the 50% assertion.
+  const snapA = read();
+  snapA.ses_MAIN.preCompaction = {
+    ctx: 8000, input: 7800, reasoning: 0, cacheRead: null, cacheWrite: null,
+    denom: 16000,
+    capturedAt: new Date().toISOString(), source: "compaction-hook",
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(snapA));
+  const repA = await mod.collectSessionReport(mockCtx, "ses_MAIN", snapA, 0);
+  const usableA = repA.usable || 0;
+  assert(usableA > 0, `case A usable must be > 0, got ${usableA}`);
+  assert(repA.preCompaction.denom === 16000, `case A denom carried, got ${repA.preCompaction.denom}`);
+  const denomA = repA.preCompaction.denom > 0 ? repA.preCompaction.denom : usableA;
+  const pctA = Math.round((repA.preCompaction.ctx / denomA) * 100);
+  assert(pctA === 50, `case A percentage must use capture-time denom (50%), got ${pctA}%`);
+  const lineA = `before compaction: ${localFmt(repA.preCompaction.ctx)} (${pctA}%)`;
+  assert(lineA.includes("before compaction"), `case A line: ${lineA}`);
+  assert(/\(\d+%/.test(lineA), `case A must have a percentage: ${lineA}`);
+
+  // Case B: usable = 0 (clear modelLimits + use an unknown model entry so
+  // finitePos(entry.usable) = false -> usable resolves to 0).
+  mod.modelLimits.clear();
+  const snapB = read();
+  snapB.ses_B9_T56B = {
+    sessionID: "ses_B9_T56B", parentID: null, role: "main", agent: null,
+    model: "model-b9-unknown", providerID: "prov-b9-unknown",
+    ctx: 5000, input: 5000, usable: null, reserve: null,
+    categories: { user: 100, assistant: 200, reasoning: 0, toolArgs: 0, system: 50, toolSchemas: 10, other: 0 },
+    preCompaction: { ctx: 8000, input: 7800, reasoning: 0, cacheRead: null, cacheWrite: null, capturedAt: new Date().toISOString(), source: "persisted-borrow" },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(snapB));
+  const repB = await mod.collectSessionReport(mockCtx, "ses_B9_T56B", snapB, 0);
+  const usableB = repB.usable || 0;
+  const lineB = usableB > 0
+    ? `before compaction: ${localFmt(repB.preCompaction.ctx)} (${Math.round((repB.preCompaction.ctx / usableB) * 100)}%)`
+    : `before compaction: ${localFmt(repB.preCompaction.ctx)}`;
+  assert(lineB.includes("before compaction"), `case B line: ${lineB}`);
+  assert(!/\(\d+%/.test(lineB), `case B must NOT have a percentage when usable=0: ${lineB}`);
+
+  // Case C: no preCompaction field -- collectSessionReport returns null.
+  delete snapA.ses_MAIN.preCompaction;
+  writeFileSync(HARNESS_STATE, JSON.stringify(snapA));
+  const repC = await mod.collectSessionReport(mockCtx, "ses_MAIN", snapA, 0);
+  assert(repC.preCompaction == null, `no preCompaction means null, got ${repC.preCompaction}`);
+  // TUI panel guard: pre && typeof pre.ctx === "number" && pre.ctx > 0
+  const shown = repC.preCompaction && typeof repC.preCompaction.ctx === "number" && repC.preCompaction.ctx > 0;
+  assert(!shown, "no preCompaction -> the /cx line must not be shown");
+
+  // Restore the state file so later tests are unaffected.
+  writeFileSync(HARNESS_STATE, JSON.stringify(read()));
+});
+
+// T58 -- the compaction HOOK is the PRIMARY capture: onV2Compaction persists
+// the pre-compaction snapshot from the instance's own counters (the numbers
+// the UI showed a moment ago), even though the trailing event is skipped.
+mod.lastKnownCtxCache.set("ses_B9_T58", 7000);
+mod.lastKnownInputCache.set("ses_B9_T58", 6500);
+mod.lastKnownReasoningCache.set("ses_B9_T58", 50);
+mod.writeStateFile("ses_B9_T58", "model-alpha", "test-provider", 6500, 7000, 50);
+mod.onV2Compaction({
+  sessionID: "ses_B9_T58",
+  messages: [
+    { role: "user", content: [{ type: "text", text: "u".repeat(40) }] },
+    { role: "assistant", content: [{ type: "text", text: "a".repeat(40) }] },
+  ],
+  system: [], tools: {}, model: { id: "model-alpha", providerID: "test-provider" },
+});
+const hookPre58 = read().ses_B9_T58.preCompaction;
+check("T58 compaction hook: preCompaction persisted from pre-compaction counters", () => {
+  assert(hookPre58 != null, "hook path must persist preCompaction");
+  assert(hookPre58.ctx === 7000, `pre ctx from counters, got ${hookPre58?.ctx}`);
+  assert(hookPre58.input === 6500, `pre input from counters, got ${hookPre58?.input}`);
+  assert(hookPre58.source === "compaction-hook", `source compaction-hook, got ${hookPre58?.source}`);
+  assert(typeof hookPre58.capturedAt === "string", "capturedAt is an ISO string");
+});
+
+// T59 -- the trailing session.compacted event is a no-op when the hook
+// handled the compaction: it must NOT rewrite the hook's snapshot (a post-
+// compaction ctx.session.context read would corrupt it).
+await b9Check("T59 trailing event after the hook does not overwrite preCompaction", async () => {
+  const before = read().ses_B9_T58.preCompaction;
+  assert(before != null, "hook snapshot present before the event");
+  wait(5);
+  await mod.handleV2Event(mockCtx, {
+    type: "session.compacted",
+    id: "evt59",
+    data: { sessionID: "ses_B9_T58" },
+  });
+  const after = read().ses_B9_T58.preCompaction;
+  assert(after && after.ctx === before.ctx, `value unchanged by the handled event, got ${after?.ctx}`);
+  assert(after.capturedAt === before.capturedAt, "capturedAt unchanged (no rewrite)");
+  assert(after.source === "compaction-hook", `source unchanged, got ${after.source}`);
+});
+
+// T60 -- the Desktop row's percentage denominator is the usable window AT
+// CAPTURE TIME (preCompaction.denom), not the current one; legacy entries
+// without denom fall back to the current usable.
+await b9Check("T60 preCompaction percentage uses the capture-time denominator", async () => {
+  const cur = read();
+  cur.ses_B9_T60 = {
+    sessionID: "ses_B9_T60", parentID: null, role: "main", agent: null,
+    model: "model-b9-t60", providerID: "prov-b9-t60",
+    ctx: 1000, input: 1000, usable: 200000, reserve: null,
+    categories: { user: 100, assistant: 200, reasoning: 0, toolArgs: 0, system: 50, toolSchemas: 10, other: 0 },
+    preCompaction: {
+      ctx: 100000, input: 95000, reasoning: 0, cacheRead: null, cacheWrite: null,
+      denom: 500000, capturedAt: new Date().toISOString(), source: "compaction-hook",
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const rep = await mod.collectSessionReport(mockCtx, "ses_B9_T60", read(), 0);
+  const row = mod.toDesktopRow(rep);
+  assert(row.preCtx === 100000, `preCtx carried, got ${row.preCtx}`);
+  assert(row.preDenom === 500000, `preDenom from capture time (500000), got ${row.preDenom}`);
+  assert(row.preSource === "compaction-hook", `preSource tag, got ${row.preSource}`);
+  // Legacy entry without denom: fall back to the current usable window.
+  const cur2 = read();
+  delete cur2.ses_B9_T60.preCompaction.denom;
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur2));
+  const rep2 = await mod.collectSessionReport(mockCtx, "ses_B9_T60", read(), 0);
+  const row2 = mod.toDesktopRow(rep2);
+  assert(row2.preDenom === 200000, `legacy fallback to current usable, got ${row2.preDenom}`);
+});
+
+// T61 -- a model switch must not carry a foreign preCompaction (the same rule
+// categories follow): a write for another model clears the field.
+check("T61 model switch drops a foreign preCompaction", () => {
+  mod.writeStateFile("ses_B9_T61", "model-alpha", "test-provider", 5000, 5000, 0, {
+    preCompaction: {
+      ctx: 10000, input: 9500, reasoning: 0, cacheRead: null, cacheWrite: null,
+      denom: null, capturedAt: new Date().toISOString(), source: "compaction-hook",
+    },
+  });
+  assert(read().ses_B9_T61.preCompaction?.ctx === 10000, "seeded on model-alpha");
+  mod.writeStateFile("ses_B9_T61", "model-beta", "test-provider", 3000, 3000, 0);
+  assert(read().ses_B9_T61.preCompaction == null, "foreign preCompaction must be dropped after a model switch");
+});
+
+// ---------------------------------------------------------------------------
+// B19: aggregateSubagentsV2 -- recursive family aggregation
+// collectDescendantSessionIDs lives in lib/state.js (shared, tested here).
+// ---------------------------------------------------------------------------
+
+check("T57 aggregateSubagentsV2: direct children counted and aggregated", () => {
+  // ses_MAIN has one child: ses_OLDAGENT (parentID = ses_MAIN, ctx=60950).
+  // sessionTotals is empty (no events processed in the harness), so in/out/r
+  // come from the BFS over state.json only. Check count + perChild instead.
+  mod.modelLimits.clear();
+  capture(() => mod.hydrateModelLimitsFromState());
+  const snap = read();
+  const sub = mod.aggregateSubagentsV2("ses_MAIN");
+  assert(sub.count >= 1, `ses_MAIN has at least 1 subagent, got ${sub.count}`);
+  assert(sub.perChild.length >= 1, `perChild must have at least 1 row, got ${sub.perChild.length}`);
+  const child = sub.perChild[0];
+  assert(child && typeof child.id === "string", "perChild row has an id");
+  assert(Array.isArray(sub.levels) && sub.levels.length === 3, "levels has 3 slots");
+  assert(sub.levels[0] >= 1, `depth-1 level >= 1, got ${sub.levels[0]}`);
+});
+
+check("T57a aggregateSubagentsV2: empty family returns count=0, no crash", () => {
+  const sub = mod.aggregateSubagentsV2("ses_T7");
+  assert(typeof sub.count === "number", "count is a number");
+  assert(sub.count === 0, `no children -> count 0, got ${sub.count}`);
+  assert(Array.isArray(sub.perChild), "perChild is always an array");
+  assert(Array.isArray(sub.levels), "levels is always an array");
+  assert(sub.perChild.length === 0, "perChild must be empty for a childless root");
+  assert(typeof sub.input === "number", "input is always a number");
+  assert(typeof sub.output === "number", "output is always a number");
+  assert(typeof sub.reasoning === "number", "reasoning is always a number");
+});
+
+check("T57b aggregateSubagentsV2: multi-level tree -- grandchild counted, depth in levels", () => {
+  const cur = read();
+  cur.ses_B19_ROOT = {
+    sessionID: "ses_B19_ROOT", parentID: null, role: "main", agent: "orchestrator",
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 1000, input: 1000, usable: 445645, limit: 524288, reasoning: 0,
+    categories: { user: 200, assistant: 200, reasoning: 0, toolArgs: 100, system: 100, toolSchemas: 100, other: 300 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_L1 = {
+    sessionID: "ses_B19_L1", parentID: "ses_B19_ROOT", role: "sub", agent: "coder",
+    model: "model-beta", providerID: "test-provider",
+    ctx: 2000, input: 1950, usable: 891290, limit: 1048576, reasoning: 0,
+    categories: { user: 400, assistant: 400, reasoning: 0, toolArgs: 200, system: null, toolSchemas: null, other: 550 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_L2 = {
+    sessionID: "ses_B19_L2", parentID: "ses_B19_L1", role: "sub", agent: null,
+    model: "model-gamma", providerID: "test-provider",
+    ctx: 3000, input: 2900, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 600, assistant: 600, reasoning: 0, toolArgs: 300, system: 100, toolSchemas: 100, other: 200 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_L3 = {
+    sessionID: "ses_B19_L3", parentID: "ses_B19_L2", role: "sub", agent: null,
+    model: "model-theta", providerID: "provA",
+    ctx: 4000, input: 3900, usable: 189, limit: 222, reasoning: 0,
+    categories: { user: 800, assistant: 800, reasoning: 0, toolArgs: 400, system: 100, toolSchemas: 100, other: 1800 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  mod.modelLimits.clear();
+  capture(() => mod.hydrateModelLimitsFromState());
+  const sub = mod.aggregateSubagentsV2("ses_B19_ROOT");
+  assert(sub.count === 3, `3 descendants (L1+L2+L3), got ${sub.count}`);
+  assert(sub.levels[0] === 1, `depth-1 level: 1 child, got ${sub.levels[0]}`);
+  assert(sub.levels[1] === 1, `depth-2 level: 1 child, got ${sub.levels[1]}`);
+  assert(sub.levels[2] === 1, `depth-3 level: 1 child, got ${sub.levels[2]}`);
+  // L3 is AT the boundary: included because taken++ happened at discovery.
+  assert(sub.count === 3, `3 descendants within MAX_SUBAGENT_DEPTH=3, got ${sub.count}`);
+});
+
+check("T57c aggregateSubagentsV2: cap-by-discovery -- depth cap stops at depth+1", () => {
+  const cur = read();
+  cur.ses_B19_L4 = {
+    sessionID: "ses_B19_L4", parentID: "ses_B19_L3", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 5000, input: 4900, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 1000, assistant: 1000, reasoning: 0, toolArgs: 500, system: 100, toolSchemas: 100, other: 1300 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const sub = mod.aggregateSubagentsV2("ses_B19_ROOT");
+  assert(sub.count === 3, `depth-4 child dropped, count should be 3, got ${sub.count}`);
+  assert(sub.truncated.depth === true, "truncated.depth must be true");
+  assert(sub.truncated.dropped >= 1, `at least 1 dropped, got ${sub.truncated.dropped}`);
+});
+
+check("T57d aggregateSubagentsV2: session-count cap (MAX_SUBAGENT_SESSIONS=64)", () => {
+  const cur = read();
+  for (const key of Object.keys(cur)) {
+    if (key.startsWith("ses_B19_CAP_")) delete cur[key];
+  }
+  for (let i = 0; i < 70; i++) {
+    cur[`ses_B19_CAP_${i}`] = {
+      sessionID: `ses_B19_CAP_${i}`, parentID: "ses_T7", role: "sub", agent: null,
+      model: "model-alpha", providerID: "test-provider",
+      ctx: 1000 + i, input: 1000 + i, usable: 170000, limit: 200000, reasoning: 0,
+      categories: { user: 100, assistant: 100, reasoning: 0, toolArgs: 50, system: 50, toolSchemas: 50, other: 650 },
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const sub = mod.aggregateSubagentsV2("ses_T7");
+  assert(sub.count === 64, `64 sessions counted at discovery, got ${sub.count}`);
+  assert(sub.truncated.count === true, "truncated.count must be true");
+  assert(sub.truncated.dropped >= 6, `at least 6 dropped, got ${sub.truncated.dropped}`);
+});
+
+check("T57e aggregateSubagentsV2: cycle in the parentID graph -- guard holds", () => {
+  const cur = read();
+  cur.ses_B19_CYCLE_A = {
+    sessionID: "ses_B19_CYCLE_A", parentID: "ses_B19_CYCLE_B", role: "main", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 1000, input: 1000, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 200, assistant: 200, reasoning: 0, toolArgs: 100, system: 100, toolSchemas: 100, other: 300 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_CYCLE_B = {
+    sessionID: "ses_B19_CYCLE_B", parentID: "ses_B19_CYCLE_A", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 2000, input: 1950, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 400, assistant: 400, reasoning: 0, toolArgs: 200, system: 100, toolSchemas: 100, other: 750 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_CYCLE_C = {
+    sessionID: "ses_B19_CYCLE_C", parentID: "ses_B19_CYCLE_B", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 3000, input: 2950, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 600, assistant: 600, reasoning: 0, toolArgs: 300, system: 100, toolSchemas: 100, other: 1150 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const sub = mod.aggregateSubagentsV2("ses_B19_CYCLE_A");
+  // BFS: A(root) -> B -> {A(seen), C}. A excluded as root. B+C counted = 2.
+  assert(sub.count === 2, `cycle guard: B+C counted, got ${sub.count} (A=root excluded)`);
+  assert(!Number.isNaN(sub.count), "count must not be NaN from infinite loop");
+  assert(sub.truncated.count === false, "no session cap hit in this tiny tree");
+  assert(sub.truncated.depth === false, "no depth cap hit in this tiny tree");
+});
+
+check("T57f aggregateSubagentsV2: phantom entries contribute zero tokens and no rows", () => {
+  const cur = read();
+  cur.ses_B19_PHANTOM = {
+    sessionID: "ses_B19_PHANTOM", parentID: "ses_MAIN", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 0, input: 0, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 0, assistant: 0, reasoning: 0, toolArgs: 0, system: 0, toolSchemas: 0, other: 0 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_REAL = {
+    sessionID: "ses_B19_REAL", parentID: "ses_B19_PHANTOM", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 5555, input: 5550, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 1000, assistant: 1000, reasoning: 0, toolArgs: 500, system: 100, toolSchemas: 100, other: 2850 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const sub = mod.aggregateSubagentsV2("ses_MAIN");
+  assert(sub.count >= 1, `real grandchild must be counted, got ${sub.count}`);
+  assert(sub.family.user >= 0, "family.user must be non-negative");
+  assert(sub.family.assistant >= 0, "family.assistant must be non-negative");
+  // Phantom child must not appear as a row (zero tokens AND zero rows).
+  const phantomRow = sub.perChild.find((c) => c.id === "ses_B19_PHANTOM");
+  assert(!phantomRow, "phantom child ses_B19_PHANTOM must have no row in perChild");
+});
+
+check("T57g aggregateSubagentsV2: family category sums correct", () => {
+  const cur = read();
+  cur.ses_B19_FAM = {
+    sessionID: "ses_B19_FAM", parentID: null, role: "main", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 100, input: 100, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 20, assistant: 20, reasoning: 0, toolArgs: 10, system: 10, toolSchemas: 10, other: 30 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_FAM_C1 = {
+    sessionID: "ses_B19_FAM_C1", parentID: "ses_B19_FAM", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 100, input: 100, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 30, assistant: 30, reasoning: 0, toolArgs: 15, system: null, toolSchemas: null, other: 25 },
+    updatedAt: new Date().toISOString(),
+  };
+  cur.ses_B19_FAM_C2 = {
+    sessionID: "ses_B19_FAM_C2", parentID: "ses_B19_FAM", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 100, input: 100, usable: 170000, limit: 200000, reasoning: 0,
+    categories: { user: 40, assistant: 40, reasoning: 0, toolArgs: 20, system: null, toolSchemas: null, other: 0 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const sub = mod.aggregateSubagentsV2("ses_B19_FAM");
+  assert(sub.family.user === 70, `family.user = 30+40=70, got ${sub.family.user}`);
+  assert(sub.family.assistant === 70, `family.assistant = 30+40=70, got ${sub.family.assistant}`);
+  assert(sub.family.toolArgs === 35, `family.toolArgs = 15+20=35, got ${sub.family.toolArgs}`);
+  assert(sub.family.system === 0, `family.system = 0 (null coerced), got ${sub.family.system}`);
+  assert(sub.family.toolSchemas === 0, `family.toolSchemas = 0, got ${sub.family.toolSchemas}`);
+  assert(sub.family.other === 25, `family.other = 25+0=25, got ${sub.family.other}`);
+});
+
+check("T57h aggregateSubagentsV2: per-child row rendering -- measured vs unmeasured", () => {
+  const cur = read();
+  cur.ses_B19_MEAS = {
+    sessionID: "ses_B19_MEAS", parentID: "ses_MAIN", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 8000, input: 7900, usable: 445645, limit: 524288, reasoning: 0,
+    categories: { user: 1000, assistant: 2000, reasoning: 0, toolArgs: 500, system: 500, toolSchemas: 500, other: 3400 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  const sub = mod.aggregateSubagentsV2("ses_MAIN");
+  const measRow = sub.perChild.find((c) => c.id === "ses_B19_MEAS");
+  assert(measRow, "ses_B19_MEAS must appear in perChild");
+  assert(measRow.categories != null, "measured child must have a categories object");
+  assert(measRow.categories.user === 1000, `measured user=1000, got ${measRow.categories.user}`);
+  assert(measRow.categories.assistant === 2000, `measured assistant=2000, got ${measRow.categories.assistant}`);
+});
+
+check("T57i aggregateSubagentsV2: perChild lists each session at most once", () => {
+  const sub = mod.aggregateSubagentsV2("ses_MAIN");
+  assert(sub.input >= 0, "input is non-negative");
+  assert(sub.output >= 0, "output is non-negative");
+  assert(sub.reasoning >= 0, "reasoning is non-negative");
+  // Rows must be unique: a child reachable through both the state snapshot and
+  // the RAM parent index must not be listed (let alone summed) twice.
+  const ids = sub.perChild.map((c) => c.sessionID || c.id);
+  const seen = new Set();
+  for (const id of ids) {
+    assert(!seen.has(id), `duplicate perChild row for ${id}`);
+    seen.add(id);
+  }
+});
+
+await b9Check("T57j aggregateSubagentsV2: worst% from WHOLE family wins, via buildLiveLinesV2", async () => {
+  const cur = read();
+  // Depth-1 child LOW: 100000/524288 = 19%. model-alpha limit.
+  cur.ses_B19_WORST = {
+    sessionID: "ses_B19_WORST", parentID: "ses_MAIN", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 100000, input: 95000, usable: 445645, limit: 524288, reasoning: 0,
+    categories: { user: 20000, assistant: 20000, reasoning: 0, toolArgs: 10000, system: 10000, toolSchemas: 10000, other: 20000 },
+    updatedAt: new Date().toISOString(),
+  };
+  // Depth-2 GRANDCHILD under WORST is the family maximum: 445600/524288 = 85%.
+  // A depth-1-only worst calculation would miss it and report 19%.
+  cur.ses_B19_LIGHT = {
+    sessionID: "ses_B19_LIGHT", parentID: "ses_B19_WORST", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 445600, input: 440000, usable: 445645, limit: 524288, reasoning: 0,
+    categories: { user: 100000, assistant: 100000, reasoning: 0, toolArgs: 50000, system: 50000, toolSchemas: 50000, other: 90600 },
+    updatedAt: new Date().toISOString(),
+  };
+  // Another depth-1 child, also low, so depth-1-only would still be 19%.
+  cur.ses_B19_DEEPER = {
+    sessionID: "ses_B19_DEEPER", parentID: "ses_MAIN", role: "sub", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 100000, input: 95000, usable: 445645, limit: 524288, reasoning: 0,
+    categories: { user: 20000, assistant: 20000, reasoning: 0, toolArgs: 10000, system: 10000, toolSchemas: 10000, other: 20000 },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  mod.modelLimits.clear();
+  capture(() => mod.hydrateModelLimitsFromState());
+  const v2Mod = await import(pathToFileURL(join(repoRoot, "lib", "v2.js")).href);
+  const lines = v2Mod.buildLiveLinesV2(
+    "ses_MAIN", "model-alpha", "test-provider", 0, 0, 0,
+  );
+  const subLine = lines.find((l) => l.startsWith("  subagents"));
+  assert(subLine, "subagents line must be present");
+  assert(subLine.includes("worst="), "subagents line must include worst%");
+  const worstMatch = subLine.match(/worst=(\d+)%/);
+  assert(worstMatch, `worst% must be numeric in: ${subLine}`);
+  const worstPct = parseInt(worstMatch[1], 10);
+  // The 85% grandchild (depth 2) must win over every depth-1 child (19%):
+  // proof that the worst% scan covers the WHOLE family.
+  assert(worstPct >= 80 && worstPct <= 90, `worst% must come from the depth-2 grandchild (~85%), got ${worstPct}%`);
+});
+
+check("T57k aggregateSubagentsV2: constants match V1 (MAX_SUBAGENT_DEPTH=3, MAX_SUBAGENT_SESSIONS=64)", () => {
+  assert(mod.MAX_SUBAGENT_DEPTH === 3, `MAX_SUBAGENT_DEPTH must be 3, got ${mod.MAX_SUBAGENT_DEPTH}`);
+  assert(mod.MAX_SUBAGENT_SESSIONS === 64, `MAX_SUBAGENT_SESSIONS must be 64, got ${mod.MAX_SUBAGENT_SESSIONS}`);
+});
+
+check("T57l aggregateSubagentsV2: session capped by MAX_SUBAGENT_SESSIONS is counted exactly once", () => {
+  // ses_MAIN already has one child: ses_OLDAGENT (from T57).
+  // Add 65 more direct children (ses_CAP_000..ses_CAP_064) -> total 66 children.
+  // Cap is MAX_SUBAGENT_SESSIONS=64. The BFS drops children when taken >= 64.
+  const cur = read();
+  for (let i = 0; i < 65; i++) {
+    const id = `ses_CAP_${String(i).padStart(3, "0")}`;
+    cur[id] = {
+      sessionID: id, parentID: "ses_MAIN", role: "sub", agent: null,
+      model: "model-alpha", providerID: "test-provider",
+      ctx: 1000 * (i + 1), input: 1000 * (i + 1), usable: 445645, limit: 524288, reasoning: 0,
+      categories: {
+        user: 200 * (i + 1), assistant: 200 * (i + 1),
+        reasoning: 0, toolArgs: 100 * (i + 1), system: 50,
+        toolSchemas: 0, other: 350 * (i + 1),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  mod.modelLimits.clear();
+  capture(() => mod.hydrateModelLimitsFromState());
+  // Real dedupe proof: a session known BOTH to the RAM index (sessionParentCache)
+  // and to the state.json BFS (ses_OLDAGENT, the existing direct child) must be
+  // summed exactly ONCE. A capped-out child (ses_CAP_064) that only the RAM
+  // index knows is still summed once (it is never visited by the BFS).
+  mod.sessionParentCache.set("ses_OLDAGENT", "ses_MAIN");
+  mod.sessionTotals.set("ses_OLDAGENT", { input: 111, output: 222, reasoning: 333 });
+  mod.sessionParentCache.set("ses_CAP_064", "ses_MAIN");
+  mod.sessionTotals.set("ses_CAP_064", { input: 7, output: 8, reasoning: 9 });
+  try {
+    const sub = mod.aggregateSubagentsV2("ses_MAIN");
+    assert(
+      sub.count >= 63 && sub.count <= 64,
+      `cap count should be 63-64, got ${sub.count} (cap truncation must work)`,
+    );
+    assert(sub.truncated.count === true, "session cap must be marked truncated");
+    // Double counting would give 111*2 + 7 = 229 (OLDAGENT via both loops).
+    assert(sub.input === 118, `OLDAGENT counted once (111) + CAP_064 once (7) = 118, got ${sub.input}`);
+    assert(sub.output === 230, `output 222 + 8 = 230, got ${sub.output}`);
+    assert(sub.reasoning === 342, `reasoning 333 + 9 = 342, got ${sub.reasoning}`);
+  } finally {
+    mod.sessionTotals.delete("ses_OLDAGENT");
+    mod.sessionTotals.delete("ses_CAP_064");
+    mod.sessionParentCache.delete("ses_OLDAGENT");
+    mod.sessionParentCache.delete("ses_CAP_064");
+  }
+});
+
+if (failed) fatal(`${failed} unit test(s) failed`);
+pass(`all ${ranChecks} unit checks passed so far (B9 preCompaction + B19 family sections green)`);
+
 const t18ToolResult = (result) => ({
   sessionID: "t18probe",
   messages: [{ role: "user", content: [{ type: "tool-result", name: "probe", result }] }],
@@ -1110,7 +1759,7 @@ check("T18 toolOut: estimator counts text/json/content results, skips file parts
 
 check("T18a toolOut: fallback counts persisted tool state.content (SessionMessageInfo shape)", () => {
   // SessionMessageToolStateCompleted carries the payload in state.content
-  // (ToolContent[]: {type:"text",text}|{type:"file",uri,mime}) — there is no
+  // (ToolContent[]: {type:"text",text}|{type:"file",uri,mime}) - there is no
   // state.output field on the persisted shape.
   const parts = mod.estimateBreakdownFromClientMessages([
     { type: "assistant", content: [
@@ -1183,7 +1832,7 @@ check("T18c toolOut: legacy entry without the field normalises to 0", () => {
   assert(c2.other === 97, `other must stay the legacy residual, got ${c2.other}`);
 });
 
-// T19 — compaction staleness marker: a session.compacted write re-persists the
+// T19 - compaction staleness marker: a session.compacted write re-persists the
 // PRE-compaction snapshot, so the entry must be flagged stale until a fresh
 // breakdown (bd.capturedAt newer than the compaction) lands.
 const busyWait = (ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) {} };
@@ -1221,7 +1870,7 @@ check("T19 compacted mark: stale until a fresh measurement lands", () => {
 
 check("T19b compacted mark: stale even without a live breakdown (cross-instance)", () => {
   // A mirror instance with NO bd still re-persists pre-compaction numbers on
-  // session.compacted — it must flag stale unconditionally (not fall back to a
+  // session.compacted - it must flag stale unconditionally (not fall back to a
   // missing prev verdict). ses_T19B never measured, so its bd is undefined.
   mod.writeStateFile("ses_T19B", "model-alpha", "test-provider", 300, 300, 0, { compacted: true });
   assert(read().ses_T19B.compactStale === true, "compaction write flags stale with no bd");
@@ -1329,7 +1978,7 @@ check("T22 sanitizers + unicode densities (safeCell / isSafeSessionKey / estimat
   // codepoints -> 63 retained + ellipsis = exactly 64 (no escapes here).
   const capped = mod.safeCell("z".repeat(200));
   assert(capped.length === 64 && capped.endsWith("\u2026"), `cap = 64 chars + ellipsis, got ${capped.length}`);
-  // Escape ORDER: `\` first, then `|` — a crafted `a\|b` must not leave a live pipe.
+  // Escape ORDER: `\` first, then `|` - a crafted `a\|b` must not leave a live pipe.
   assert(
     mod.safeCell("a\\|b") === "a" + "\\".repeat(3) + "|" + "b",
     `backslash escaped before pipe, got ${JSON.stringify(mod.safeCell("a\\|b"))}`,
@@ -1350,7 +1999,7 @@ check("T22 sanitizers + unicode densities (safeCell / isSafeSessionKey / estimat
   assert(mod.estimateTokens("") === 0 && mod.estimateTokens(null) === 0, "empty/null -> 0");
 });
 
-// T23 — provider-reported prompt cache (EXACT; a subset of input, never a
+// T23 - provider-reported prompt cache (EXACT; a subset of input, never a
 // category, inherited by mirror writes so a non-measuring write cannot drop it).
 check("T23 prompt cache: persisted, inherited, never a category", () => {
   mod.writeStateFile("ses_T23", "model-alpha", "test-provider", 1000, 1000, 0, { cacheRead: 600, cacheWrite: 200 });
@@ -1384,7 +2033,7 @@ check("T23b prompt cache: non-finite / absurd provider values are dropped", () =
   assert(read().ses_T23S.cacheRead === null && read().ses_T23S.cacheWrite === null, "poisoned cache -> null");
 });
 
-// T24 — waste detector: redundant tool output already in context (repeated
+// T24 - waste detector: redundant tool output already in context (repeated
 // target / identical output). Persisted PATH-FREE; surfaced in the breakdown.
 check("T24 computeReclaim: repeated target / identical content / union", () => {
   const byTarget = mod.computeReclaim([
@@ -1465,7 +2114,7 @@ check("T24c waste persisted path-free and carried into the report", () => {
   assert(t24cReport.reclaim.count === e.reclaim.count, "report reclaim count matches the snapshot");
 });
 
-// T25 — compaction HOOK: the EXACT pre-compaction snapshot is persisted (and
+// T25 - compaction HOOK: the EXACT pre-compaction snapshot is persisted (and
 // flagged stale) the moment opencode dispatches the compaction request, instead
 // of relying on the trailing session.compacted event to re-persist whatever a
 // previous request left behind.
@@ -1502,7 +2151,7 @@ check("T25 compaction hook: exact pre-compaction snapshot + stale mark", () => {
   assert(typeof t25.compactedAt === "string", "compactedAt is stamped by the hook");
 });
 
-// T25a — a NO-OP compaction ("Nothing to compact yet", no measured context) must
+// T25a - a NO-OP compaction ("Nothing to compact yet", no measured context) must
 // not fake a stale badge.
 const t25aErr = quietErr(() => {
   mod.lastKnownCtxCache.delete("ses_T25N");
@@ -1518,7 +2167,7 @@ check("T25a compaction hook: no-op (no measured context) writes no stale entry",
   assert(!read().ses_T25N, "no state entry written for a no-op compaction");
 });
 
-// T25b — the session.compacted event is a FALLBACK: skipped when the hook
+// T25b - the session.compacted event is a FALLBACK: skipped when the hook
 // already handled the write, and still marks stale when it did not.
 mod.lastKnownCtxCache.set("ses_T25C", 5000);
 mod.lastKnownInputCache.set("ses_T25C", 5000);
@@ -1547,7 +2196,7 @@ check("T25b session.compacted event: skipped after the hook, fallback otherwise"
   assert(fallback25.compactStale === true && fallback25.updatedAt !== beforeEvent25, "event fallback writes + flags stale");
 });
 
-// T25c — a compaction served by an instance with COLD counters (a short-lived
+// T25c - a compaction served by an instance with COLD counters (a short-lived
 // `oc run "/compact"` process, or the background compaction job opencode 2.3.1+
 // runs by default) must still leave a trace. Those counters are per-instance RAM
 // filled on `session.step.ended`, so a process that only compacts never has
@@ -1592,7 +2241,7 @@ check("T25c compaction hook: cold counters borrow the persisted ctx, never zero 
   );
 });
 
-// T25c2 — the no-op guard is unchanged: with NOTHING measured in RAM and NO
+// T25c2 - the no-op guard is unchanged: with NOTHING measured in RAM and NO
 // persisted entry, the hook writes nothing (no fake stale badge, no phantom row).
 const t25c2Err = quietErr(() => {
   mod.lastKnownCtxCache.delete("ses_T25G");
@@ -1608,11 +2257,11 @@ check("T25c2 compaction hook: cold counters and no persisted entry write nothing
   assert(!read().ses_T25G, "no state entry invented for an unmeasured session");
 });
 
-// T25d — the arming guard itself: the compaction hook fires on EVERY instance
+// T25d - the arming guard itself: the compaction hook fires on EVERY instance
 // but its state write can legitimately FAIL (another instance holds the state
 // lock, an unsafe key, a failed rename). In that case the hook persisted
 // nothing, so the trailing `session.compacted` event must still do the fallback
-// write. Simulated by holding the state lock across the hook call — the only
+// write. Simulated by holding the state lock across the hook call - the only
 // way to make writeStateFile return false while ctxTokens > 0.
 mod.writeStateFile("ses_T25F", "model-alpha", "test-provider", 4000, 4000, 0);
 // The compaction hook resolves the numbers from the per-instance counters first
@@ -1681,7 +2330,7 @@ check("T26 reserve mirrors core v2 calculateCeiling (15% share, 16k floor, 32k g
   }
 });
 
-// T28 — /context-diff: previous distinct measurement, inherited on repeats.
+// T28 - /context-diff: previous distinct measurement, inherited on repeats.
 cacheMod.breakdownCache.delete("ses_DIFF");
 quietErr(() => mod.writeStateFile("ses_DIFF", "model-gamma", "test-provider", 1000, 1000, 0));
 const t28First = read().ses_DIFF;
@@ -1796,7 +2445,7 @@ check("T28b diff: no previous measurement is reported honestly", () => {
   assert(diff.includes("No previous measurement yet"), diff);
 });
 
-// T28c — a mirror/idle write with no token figure (all lastKnown* caches empty
+// T28c - a mirror/idle write with no token figure (all lastKnown* caches empty
 // in THIS instance) must inherit the previous same-model numbers and must not
 // rotate the diff baseline.
 cacheMod.breakdownCache.delete("ses_DIFF");
@@ -1811,7 +2460,7 @@ check("T28c unmeasured write keeps ctx/input and the previous baseline", () => {
   );
 });
 
-// T28e — the same on an instance that does not even know the model (caches
+// T28e - the same on an instance that does not even know the model (caches
 // cleared after idle): an unknown model must not overwrite the known identity
 // or drop the counters.
 quietErr(() => mod.writeStateFile("ses_DIFF", "unknown", "", 0, 0, 0));
@@ -1851,7 +2500,7 @@ check("T28d diff: a null category renders n/a, not a fake gain", () => {
   assert(diff.includes("| system | n/a | 5 | n/a |"), diff);
 });
 
-// T29 — a finishing subagent must not disappear from the parent's live roll-up
+// T29 - a finishing subagent must not disappear from the parent's live roll-up
 // (regression: session.idle wiped sessionParentCache/sessionTotals for the
 // child, so every idle child dropped the parent's "subagents N session(s)" to
 // zero until the parent's own idle swept the set).
@@ -1936,8 +2585,9 @@ check("T29 subagent roll-up survives a child idle, swept by the parent idle", ()
 // the panel.
 const DESKTOP_ROW_KEYS_EXPECTED = [
   "agent", "assistant", "ctx", "input", "modelID", "other", "parentID",
-  "providerID", "reasoning", "reserve", "sessionID", "source", "stale",
-  "system", "toolArgs", "toolOut", "toolSchemas", "updatedAt", "usable", "user",
+  "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
+  "sessionID", "source", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
+  "updatedAt", "usable", "user",
 ].sort();
 const rpcMod = await import(pathToFileURL(join(repoRoot, "lib", "rpc.js")).href);
 check("T30 desktop RPC row schema matches the server row builder", () => {
@@ -4289,10 +4939,10 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T51)`);
+pass(`all ${ranChecks} unit checks passed (T1-T61, T57l)`);
 
 // ---------------------------------------------------------------------------
-// (e) corporate-identifier scan — no employer/vendor-specific names may appear
+// (e) corporate-identifier scan - no employer/vendor-specific names may appear
 // in the published surface (index.js, tui.ts, lib/, README.md, package.json)
 // or anywhere in the test tree.  The pattern is assembled from string
 // fragments so this guard's own source cannot trip the check it performs.
@@ -4336,10 +4986,10 @@ pass(`no corporate identifiers in ${scanFiles.length} scanned files`);
 // ---------------------------------------------------------------------------
 // (f) non-English scan. The plugin code and its published surface must contain
 // nothing in any language other than English. Implementation: flag any
-// non-ASCII LETTER (\p{L} with a code point above U+007F) — this catches
+// non-ASCII LETTER (\p{L} with a code point above U+007F) - this catches
 // Cyrillic/CJK/Arabic/etc. words while allowing typographic punctuation
 // (em-dash, ellipsis, arrows, checkmarks) that English text legitimately uses.
-// The regex uses \u escapes and \p classes only — this source can never trip
+// The regex uses \u escapes and \p classes only - this source can never trip
 // itself (same trick as the corporate-identifier guard above).
 // ---------------------------------------------------------------------------
 console.log("\n(f) non-English scan...");
@@ -4723,9 +5373,11 @@ console.log("\n(h) Desktop GUI runtime smoke...");
 
 
 
-// Cleanup the isolated harness files only — never the live state.json/log. The
+// Cleanup the isolated harness files only - never the live state.json/log. The
 // `exit` handler above runs it on a failing run too; this call keeps the
 // directories gone even if a later line of this file were to throw.
 cleanupTempArtifacts();
+
+if (failed) fatal(`${failed} unit / section check(s) failed`);
 
 console.log("\n[prepublish OK] All gates passed.\n");

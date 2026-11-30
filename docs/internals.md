@@ -95,6 +95,54 @@ A state lock that is busy at delete time queues the removal for the next write
 instead of losing it. The 7-day tombstone remains as the backstop for sessions
 that vanish without an event.
 
+## V2 recursive family aggregation (B19)
+
+The V2 `subagents` line in the log file and the `/cx` panel extends the BFS
+discovery with **full recursive aggregation** and **per-child breakdown**:
+
+**State-snapshot BFS.** `aggregateSubagentsV2` calls
+`collectDescendantSessionIDs` (lib/state.js — shared with the Desktop panel
+RPC) to enumerate the entire descendant tree from the `state.json` snapshot.
+This finds sessions created before the current plugin instance loaded, so the
+rollup is never incomplete just because of a cold start.
+
+**Caps.** Discovery uses the same limits as the V1 walk:
+- `MAX_SUBAGENT_DEPTH = 3` — entries at depth 4 are discovered but dropped;
+- `MAX_SUBAGENT_SESSIONS = 64` — counted at discovery (`taken`), so a shared
+  child counted twice (diamond pattern) still hits the cap once, matching the
+  T47(c2) off-by-one boundary.
+Both caps set `truncated` flags (`depth`, `count`, `dropped`) so the log line
+prints `depths=N/N/N` and `+N truncated` honestly.
+
+**Category aggregation.** For every descendant with a `state.json` entry,
+`safeCategories(entry.categories)` is summed into the `family` bucket:
+`user`, `assistant`, `reasoning`, `toolArgs`, `toolOut`, `system`,
+`toolSchemas`, `other`. Hook-only fields (`system`, `toolSchemas`) are
+`null` when the measuring instance never ran the hook; `null` coerces to `0`
+in the sum.
+
+**Per-child rows.** Only **direct children** (depth 1 from the root) get a
+per-child row in the log. Each row shows: last-8-chars of the session ID,
+`ctx=N` (or `no-data`), the context fill `%`, and the child's own category
+split when the entry was measured. Rows are capped at 20 (`MAX_FAMILY_ROWS`);
+the total arithmetic (input/output/reasoning, family categories) sums **every
+row regardless of display cap** — the house invariant from B1.
+
+**Worst% over the whole family.** The `worst=` figure is computed over
+every descendant at **any depth**, not just direct children. Ratios come from
+`sessionTotals` (in-memory, for sessions this instance tracked) and from
+`state.json` entries (for descendants tracked by other instances), so a
+deep child that hit 99% of its limit is never missed.
+
+**Combined total.** A `combined` line prints `in=N out=N r=N` where the
+values are the root session's own `sessionTotals` plus the entire BFS total
+— the complete cost of the whole family.
+
+**Phantom sessions.** A session with `ctx = 0`, `input = 0` and all-zero
+`categories` does not appear as a row and contributes `0` to every sum,
+but traversal still descends through it so real grandchildren behind it are
+found (same behaviour as `collectFamily` in lib/tui-data.js).
+
 ## Compaction ceiling
 
 The denominator is the **opencode 2.x compaction ceiling**:
@@ -108,7 +156,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.4.2 (the merged PR #51271 description
+released host from 2.1.4 through 2.4.3 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the
@@ -208,7 +256,67 @@ reserved for compaction), `limit` (context window), `reasoning`,
 wins, a fallback never overwrites it), `toolOutByTool` (per-tool repeated-output
 estimate), `reclaim` (duplicate tool output, bounded), `cacheRead`/`cacheWrite`
 (provider-reported prompt-cache tokens), `compactedAt`/`compactStale`, `previous`
-(previous distinct measurement for `/context-diff`) and `updatedAt`.
+(previous distinct measurement for `/context-diff`), `preCompaction` and `updatedAt`.
+
+### `preCompaction` field (B9)
+
+The context snapshot captured immediately before the most recent compaction,
+so every surface can show "before compaction: X (Y%)" alongside the current
+numbers. The field lives INSIDE the session entry and rotates away with family
+eviction (it is not a standalone row): that is intentional — the entry is the
+natural scope, and a family eviction is a user-visible signal anyway.
+
+Shape:
+```json
+{
+  "preCompaction": {
+    "ctx": 12000,
+    "input": 11500,
+    "reasoning": 200,
+    "cacheRead": null,
+    "cacheWrite": null,
+    "denom": 500000,
+    "capturedAt": "2026-11-30T12:00:00.000Z",
+    "source": "compaction-hook"
+  }
+}
+```
+
+`denom` is the usable window AT CAPTURE TIME (the percentage denominator);
+legacy entries without it fall back to the current window, and the pair
+(`ctx`, `denom`) is snapshotted together so a later model switch cannot
+re-base the percentage. A model switch drops a foreign `preCompaction` (the
+same rule categories follow).
+
+`source` distinguishes the capture path:
+- `"compaction-hook"`: the compaction HOOK persisted the instance's own
+  pre-compaction counters (the last measured context the UI was showing a
+  moment ago). This is the PRIMARY path — every hook-handled compaction
+  refreshes the snapshot.
+- `"event-snapshot"`: the trailing `session.compacted` event fired on an
+  instance that did not handle the hook (mirror / host gap); its own
+  pre-compaction counters (mirrored `step.ended`) became the snapshot. A
+  `ctx.session.context` read is never used here: by the time the event fires
+  the request context already contains the compaction summary.
+- `"persisted-borrow"`: no counters on this instance (e.g. a short-lived
+  `oc run "/compact"` process, or the background compaction job), so the hook
+  path itself borrowed the numbers from the session's existing state entry;
+  the trailing event can borrow the same way. `ctx` and `denom` always come
+  from that one entry (never the current window), and nothing is zeroed or
+  invented.
+
+Capture is guarded by the "nothing measured -> no field" house rule: a genuine
+no-op compaction on a session that has never been measured writes nothing
+(and no entry at all). The `/cx` line is omitted when `preCompaction` is absent.
+
+A newer compaction **replaces** the field with fresh pre-values. The entry's
+`compactStale` flag still governs whether the UI marks the row stale; the two
+flags are independent.
+
+The Desktop RPC surfaces `preCompaction.ctx` as `preCtx` and the capture-time
+denominator as `preDenom` (both `0` when the field is absent), plus the source
+tag as `preSource` (`""` when absent). The GUI renders a single
+`before compaction X (Y%)` line in the metadata section when `preCtx > 0`.
 
 ## Shared `state.json`
 

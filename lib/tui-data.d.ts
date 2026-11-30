@@ -49,6 +49,25 @@ export interface StateEntry {
   compactedAt?: string | null
   /** True while the entry still shows pre-compaction numbers. */
   compactStale?: boolean
+  /**
+   * Snapshot of the context BEFORE the most recent compaction (B9).
+   * Lives INSIDE the session entry and rotates away with family eviction.
+   * A newer compaction REPLACES it with fresh values. A no-op compaction on a
+   * session that has never been measured leaves this field absent (the house
+   * rule: nothing measured -> no field / no fake baseline).
+   */
+  preCompaction?: {
+    ctx: number
+    input?: number | null
+    reasoning?: number | null
+    cacheRead?: number | null
+    cacheWrite?: number | null
+    /** Usable window AT CAPTURE TIME (percentage denominator); null/absent on legacy entries. */
+    denom?: number | null
+    capturedAt: string
+    /** "compaction-hook" | "event-snapshot" | "persisted-borrow" */
+    source: string
+  } | null
   updatedAt?: string
 }
 

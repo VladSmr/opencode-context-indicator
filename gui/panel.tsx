@@ -318,6 +318,14 @@ export function ContextPanel(props: { session: MountedSession }) {
                 <Show when={row().reserve > 0}>
                   <span>reserve {fmt(row().reserve)}</span>
                 </Show>
+                <Show when={row().preCtx > 0}>
+                  <span>
+                    before compaction {fmt(row().preCtx)}
+                    {row().preDenom > 0
+                      ? ` (${Math.round((row().preCtx / row().preDenom) * 100)}%)`
+                      : ""}
+                  </span>
+                </Show>
               </div>
 
               <Show when={children().shown.length + children().hidden.length > 0}>

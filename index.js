@@ -40,7 +40,7 @@
  *     categories: user / assistant / reasoning / tool(args only) / system
  *       prompt / tool schemas / other(= input - sum of estimates) + subagents.
  *
- *   V2 sources (verified against @opencode/plugin 2.4.2 / @opencode/schema):
+ *   V2 sources (verified against @opencode/plugin 2.4.3 / @opencode/schema):
  *     - ctx.session.hook("context", cb)
  *         SessionContext = { sessionID, model: {providerID,id,variant?},
  *           system: SystemPart[] (mut), messages: Message[] (mut),
@@ -145,8 +145,8 @@
  */
 
 import { makeV1 } from "./lib/v1.js";
-import { handleV2Event, onV2Context, onV2Compaction, estimateBreakdownFromContext, estimateBreakdownFromClientMessages } from "./lib/v2.js";
-import { breakdownCategories, computeReclaim, contentFingerprint, estimateTokens, extractToolTarget, isSafeSessionKey, safeCell, safeReclaim, safeSaneOrNull, safeToolOutByTool, sumCategories, toolOutEntries } from "./lib/estimate.js";
+import { handleV2Event, onV2Context, onV2Compaction, estimateBreakdownFromContext, estimateBreakdownFromClientMessages, aggregateSubagentsV2, MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_SESSIONS } from "./lib/v2.js";
+import { breakdownCategories, computeReclaim, contentFingerprint, estimateTokens, extractToolTarget, isSafeSessionKey, safeCell, safeCategories, safeReclaim, safeSaneOrNull, safeToolOutByTool, sumCategories, toolOutEntries } from "./lib/estimate.js";
 import {
   commandContextDiff,
   REPLY_ONLY,
@@ -163,9 +163,10 @@ import {
   reserveFor,
   resetConfiguredBufferCache,
 } from "./lib/limits.js";
-import { breakdownCache, breakdownForModel, lastKnownCacheRead, lastKnownCacheWrite, lastKnownCtxCache, lastKnownInputCache, lastKnownReasoningCache, sessionAgentCache, sessionParentCache } from "./lib/cache.js";
+import { breakdownCache, breakdownForModel, lastKnownCacheRead, lastKnownCacheWrite, lastKnownCtxCache, lastKnownInputCache, lastKnownReasoningCache, sessionAgentCache, sessionParentCache, sessionTotals } from "./lib/cache.js";
 import { registerDesktopRpc, toDesktopRow } from "./lib/desktop.js";
 import {
+  collectDescendantSessionIDs,
   logErr,
   pruneSessionState,
   readStateSnapshot,
@@ -184,8 +185,10 @@ export {
   modelLimits,
   sessionAgentCache,
   sessionParentCache,
+  sessionTotals,
   writeStateFile,
   pruneSessionState,
+  collectDescendantSessionIDs,
   hydrateModelLimitsFromState,
   getUsableContext,
   getModelLimit,
@@ -200,12 +203,16 @@ export {
   readStateSnapshot,
   estimateBreakdownFromContext,
   estimateBreakdownFromClientMessages,
+  aggregateSubagentsV2,
+  MAX_SUBAGENT_DEPTH,
+  MAX_SUBAGENT_SESSIONS,
   onV2Context,
   onV2Compaction,
   safeToolOutByTool,
   toolOutEntries,
   sumCategories,
   breakdownCategories,
+  safeCategories,
   safeCell,
   isSafeSessionKey,
   estimateTokens,

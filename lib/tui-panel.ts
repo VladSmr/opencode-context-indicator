@@ -719,6 +719,34 @@ export function BreakdownPanel(props: {
               }),
               comp(Show, {
                 get when() {
+                  const pre = data().root?.preCompaction
+                  return (
+                    pre &&
+                    typeof pre === "object" &&
+                    typeof pre.ctx === "number" &&
+                    pre.ctx > 0
+                  )
+                },
+                get children() {
+                  return mutedText(() => {
+                    const pre = data().root?.preCompaction
+                    if (!pre || typeof pre.ctx !== "number" || pre.ctx <= 0) {
+                      return ""
+                    }
+                    const ctx = num(pre.ctx)
+                    // Capture-time denominator first (a later model switch must
+                    // not re-base the percentage); legacy entries fall back to
+                    // the current usable window.
+                    const denom =
+                      num(pre.denom) > 0 ? num(pre.denom) : num(data().root?.usable)
+                    return denom > 0
+                      ? `before compaction: ${fmt(ctx)} (${Math.round((ctx / denom) * 100)}%)`
+                      : `before compaction: ${fmt(ctx)}`
+                  })
+                },
+              }),
+              comp(Show, {
+                get when() {
                   return (data().root?.usable ?? 0) > 0
                 },
                 get children() {

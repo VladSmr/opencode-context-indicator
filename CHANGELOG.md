@@ -4,6 +4,48 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.0 - 2026-11-30
+
+- **Before-compaction numbers are no longer lost (B9).** After an automatic or
+  manual compaction, `/cx` and the Desktop panel now also show the context size
+  that existed BEFORE the last compaction ("before compaction: X (Y%)"),
+  alongside the post-compaction numbers. The compaction hook persists the
+  instance's own pre-compaction counters as the primary capture; a mirrored
+  instance whose trailing event arrives without the hook falls back to its own
+  mirrored counters, and an instance with neither borrows the persisted
+  measurement. A session that was never measured shows nothing (no fake
+  baselines), a newer compaction replaces the previous "before" value, and
+  subagent child sessions are snapshotted exactly like main ones. The
+  percentage uses the usable window captured together with the snapshot (model
+  switches cannot re-base it) and is omitted when the window is unknown; a
+  model switch drops a foreign snapshot.
+- **The subagent family in `/cx` is recursive and per-child (B19).** The
+  subagent block previously aggregated direct children only; it now walks the
+  whole family (grandchildren, great-grandchildren) from the shared state
+  snapshot, with depth (3) and family-size (64) caps and honest truncation
+  notes. In `/cx` each **direct** child gets its own row (up to 20), with model,
+  context % and its category split; the Desktop panel gives every descendant
+  its own row. Family category sums and a combined total (parent +
+  family) are shown, and the worst-context-% figure is now computed across the
+  entire family, not just direct children. The panel caps displayed rows but
+  always computes totals over all family members.
+- **Host alignment: opencode 2.4.3 (`@opencode/plugin` types 2.4.3).** A
+  patch-release alignment: the OpenTUI catalog is unchanged (0.9.9), and the
+  compaction contract verified against the released 2.4.3 core is unchanged
+  (`RESERVE_SHARE` 0.15, `RESERVE_MIN` 16_000, the `2 * RESERVE_MIN` gate, the
+  `min(input, context)` window cap, `OUTPUT_TOKEN_MAX` 256_000), so every
+  displayed percentage keeps matching what the host acts on. Nothing on the
+  surface this plugin observes changed in the 2.4.3 extension notes. One direct
+  devDependency pin (`@opencode/plugin` 2.4.2 -> 2.4.3), version-mention
+  comments and docs only. The lock resync also pulled in six unrelated dev-only
+  tree bumps (undici, ws, tar, ip-address, lru-cache, brace-expansion; undici
+  is a minor, the rest are patches) - the package ships no runtime
+  dependencies, so none of them reaches users; listed here so the lock diff
+  matches the release note.
+
+(Both features are additive; 2.0.0 marks the milestone, there are no user-
+facing breaking changes and the V1 entry point is untouched.)
+
 ## 1.10.2 - 2026-11-26
 
 - **Host alignment: opencode 2.4.2 / OpenTUI 0.9.9.** The devDependency pins

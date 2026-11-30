@@ -36,6 +36,12 @@ export interface DesktopRow {
   readonly updatedAt: string
   /** The session was compacted after this measurement. */
   readonly stale: boolean
+  /** Context tokens BEFORE the most recent compaction (B9); 0 when absent. */
+  readonly preCtx: number
+  /** Usable window at the time of capture; 0 when no preCompaction was recorded. */
+  readonly preDenom: number
+  /** "compaction-hook" | "event-snapshot" | "persisted-borrow" | "" (B9). */
+  readonly preSource: string
 }
 
 /** Output of the `family` method. */
