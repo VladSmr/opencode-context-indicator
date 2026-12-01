@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T62, T57l (165 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T63, T57l (166 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -4196,6 +4196,42 @@ check("T62 maxFamilyRows: env override caps the family list", () => {
   }
 });
 
+// T63 - family tree depth: the Desktop indents by edges from the root, so a
+// direct child is 1 and a grandchild is 2. The walk must survive a cycle, an
+// orphan and a missing parent (the panel polls a state file, not a promise).
+check("T63 familyDepth: root 0, child 1, grandchild 2, cycle-safe", () => {
+  const fam = [
+    { sessionID: "ses_T63ROOT", parentID: null },
+    { sessionID: "ses_T63A", parentID: "ses_T63ROOT", agent: "build" },
+    { sessionID: "ses_T63B", parentID: "ses_T63A", agent: "explore" },
+    { sessionID: "ses_T63C", parentID: "ses_T63B" },
+    { sessionID: "ses_T63ORPHAN", parentID: "ses_T63MISSING" },
+  ];
+  assert(formatMod.familyDepth(fam, "ses_T63ROOT") === 0, "root is depth 0");
+  assert(formatMod.familyDepth(fam, "ses_T63A") === 1, "direct child is depth 1");
+  assert(formatMod.familyDepth(fam, "ses_T63B") === 2, "grandchild is depth 2");
+  assert(formatMod.familyDepth(fam, "ses_T63C") === 3, "great-grandchild is depth 3");
+  assert(
+    formatMod.familyDepth(fam, "ses_T63ORPHAN") === 1,
+    "an orphan still counts its one known edge",
+  );
+  assert(formatMod.familyDepth(fam, "ses_T63UNKNOWN") === 0, "an unknown id answers 0");
+  // A cycle must not hang or recurse forever: A -> B -> A.
+  const cyc = [
+    { sessionID: "ses_T63X" },
+    { sessionID: "ses_T63Y", parentID: "ses_T63Z" },
+    { sessionID: "ses_T63Z", parentID: "ses_T63Y" },
+  ];
+  const d = formatMod.familyDepth(cyc, "ses_T63Y");
+  assert(d >= 1 && d <= 32, `a cycle must stay bounded, got ${d}`);
+  assert(formatMod.familyDepth([], "ses_ANY") === 0, "an empty family answers 0");
+  assert(formatMod.familyDepth(null, "ses_ANY") === 0, "a non-array family answers 0");
+  assert(
+    formatMod.familyDepth(fam, "ses_T63A", 1) === 1,
+    "maxDepth caps the walk",
+  );
+});
+
 // ---------------------------------------------------------------------------
 // T46 - state.json retention (B2). The old blind `sort(updatedAt).slice(256)`
 // cut SINGLE rows, and a missing intermediate row hides its whole subtree from
@@ -4995,7 +5031,7 @@ check("T62 maxFamilyRows: env override caps the family list", () => {
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T62, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T63, T57l)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -5182,15 +5218,26 @@ console.log("\n(g) Desktop GUI bundle...");
     // the split (shown + one hidden tail) instead of every child. If this
     // drifts back to a plain `children()` list, the panel fills several screens
     // again while the unit tests (T45) keep passing on the helper alone.
-    if (
-      !panelSrc.includes(
-        "splitFamily(rows(), expanded() ? Number.MAX_SAFE_INTEGER : maxRows())",
-      )
-    ) {
+    if (!panelSrc.includes("splitFamily(rows(), limit)")) {
       fatal("the subagent list no longer goes through splitFamily(rows(), cap) - the row cap was dropped");
     }
-    if (!panelSrc.includes("<For each={children().shown}>")) {
+    if (
+      !panelSrc.includes(
+        "const limit = expanded() ? Number.MAX_SAFE_INTEGER : maxRows()",
+      )
+    ) {
+      fatal("the list limit no longer honours Show all / the env cap - both modes must share it");
+    }
+    if (!panelSrc.includes("<For each={list().shown}>")) {
       fatal("the Desktop list must render the SHOWN split rows, not every child");
+    }
+    // Subagents of subagents must be readable as a tree: the depth helper, the
+    // per-row indent and the tree/by-size toggle are all required.
+    if (!panelSrc.includes("familyDepth(") || !panelSrc.includes('"padding-left"')) {
+      fatal("gui/panel.tsx lost the tree indentation (familyDepth/padding-left) - descendants are flat again");
+    }
+    if (!panelSrc.includes("setTree(") || !panelSrc.includes("<For each={list().shown}>")) {
+      fatal("gui/panel.tsx lost the tree/by-size toggle - the list is stuck in one order");
     }
     // Hidden rows must be reachable: an expand control flips `expanded`, which
     // lifts the cap. A static "+N more" was the original dead end.
@@ -5224,7 +5271,7 @@ console.log("\n(g) Desktop GUI bundle...");
     // The tail must come from the SHARED builder (lib/format.js), not from a
     // second hand-written string: the TUI prints familyTail().text and the unit
     // test pins that text, so a divergent desktop copy would be untested.
-    if (!panelSrc.includes("familyTail(children().hidden, familyTotal())")) {
+    if (!panelSrc.includes("familyTail(list().hidden, familyTotal())")) {
       fatal("the Desktop tail no longer uses familyTail() - the two surfaces can drift");
     }
     if (moreAt < listAt) {

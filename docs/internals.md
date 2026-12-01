@@ -253,7 +253,9 @@ env override is read server-side, where `process.env` exists; the window has no
 a dead `+N more` line. Every row already carries the eight categories, so the
 panel renders a compact per-subagent category line and a summed `Family cats`
 line (descendants only, matching `/cx`) without touching the wire; clicking a row calls
-`ctx.tabs.open({ server, id }, { focus: true })` to show that session. The TUI
+`ctx.tabs.open({ server, id }, { focus: true })` to show that session. The panel
+also indents each row by `familyDepth()` (root 0, direct child 1, grandchild 2)
+so the flat descendant list reads as a tree, with a tree/by-size toggle. The TUI
 panel reads the env directly and prints `[s: all sessions]` next to its tail
 (the `s` picker is uncapped).
 

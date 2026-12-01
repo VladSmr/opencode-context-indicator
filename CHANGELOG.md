@@ -4,6 +4,20 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.3 - 2026-12-01
+
+- **Subagents of subagents read as a tree in the Desktop tab.** The list already
+  contained the whole descendant family (the server walks `parentID`
+  recursively), but it was flat and sorted by size, so a grandchild was
+  indistinguishable from a direct child. Every row is now indented by its depth,
+  rows below the first level carry an `L2`/`L3` marker, and the tooltip names the
+  parent. A **by size / tree** toggle sits next to the `SUBAGENTS (N)` title:
+  tree is the default (parents before children), by size keeps the heaviest-first
+  order. The cap, `Family total`, `Family cats` and `Show all` work in both
+  modes. `familyDepth()` is a pure helper in `lib/format.js` and is covered by
+  T63 (root/child/grandchild, orphan, cycle, depth cap). No state.json or RPC
+  change.
+
 ## 2.0.2 - 2026-12-01
 
 - **The Desktop panel owns its scrollbar and reads as one hierarchy.** The side

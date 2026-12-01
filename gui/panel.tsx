@@ -16,7 +16,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
-import { fmt, splitFamily, familyTail, sumCtx, maxFamilyRows } from "../lib/format.js"
+import { fmt, splitFamily, familyTail, sumCtx, maxFamilyRows, familyDepth } from "../lib/format.js"
 
 const POLL_MS = 1500
 
@@ -228,6 +228,27 @@ const styles = {
     "box-sizing": "border-box",
     cursor: "pointer",
   },
+  depth: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "9px",
+    opacity: "0.55",
+    "margin-right": "4px",
+    "flex-shrink": "0",
+  },
+  titleRow: {
+    display: "flex",
+    "justify-content": "space-between",
+    "align-items": "baseline",
+    gap: "8px",
+    padding: "2px 0 0",
+  },
+  toggle: {
+    "font-size": "10px",
+    opacity: "0.6",
+    cursor: "pointer",
+    "text-decoration": "underline",
+    "text-underline-offset": "2px",
+  },
   sub: {
     display: "flex",
     "justify-content": "space-between",
@@ -308,6 +329,10 @@ export function ContextPanel(props: { session: MountedSession }) {
   // "Show all" expands the subagent list past the cap. Kept OUTSIDE the poll so
   // it does not collapse every 1.5 s; reset when the panel switches session.
   const [expanded, setExpanded] = createSignal(false)
+  // The subagent list reads as a tree (parents before children, indented) or by
+  // size (heaviest first). Tree is the default: the indentation is what makes
+  // "subagents of subagents" visible. Kept outside the poll, like `expanded`.
+  const [tree, setTree] = createSignal(true)
 
   createEffect(() => {
     const sessionID = props.session.id
@@ -355,21 +380,36 @@ export function ContextPanel(props: { session: MountedSession }) {
   })
 
   const root = () => rows()[0]
-  // Heaviest child first: a family can hold a dozen subagents and the RPC order
-  // is the parentID walk order, which buries the session that is actually eating
-  // the window. splitFamily() re-sorts children; a memo keeps the work out of
-  // every reactive read (the split is read four times per render pass).
-  // Expanded ("Show all") raises the limit past the cap and lets the panel's
-  // own scrollbar carry a long family.
-  const children = createMemo(() =>
-    splitFamily(rows(), expanded() ? Number.MAX_SAFE_INTEGER : maxRows()),
-  )
+  // Heaviest-first only in "by size" mode: splitFamily() re-sorts children. Tree
+  // mode keeps the server's BFS order (a parent always precedes its children, so
+  // indentation reads as a tree) and applies the same cap. Both modes share the
+  // same limit, so the total, the tail and the expand control never disagree.
+  const list = createMemo(() => {
+    const limit = expanded() ? Number.MAX_SAFE_INTEGER : maxRows()
+    if (!tree()) return splitFamily(rows(), limit)
+    const kids = rows().slice(1)
+    return {
+      root: rows()[0] ?? null,
+      shown: kids.slice(0, limit),
+      hidden: kids.slice(limit),
+    }
+  })
 
-  // Total child count is independent of the cap (shown + hidden).
-  const childCount = createMemo(
-    () => children().shown.length + children().hidden.length,
-  )
+  // Total child count is independent of the cap and of the sort mode.
+  const childCount = createMemo(() => Math.max(0, rows().length - 1))
   const canExpand = createMemo(() => childCount() > maxRows())
+
+  // Depth per session, computed once per poll (the tree view reads it per row).
+  const depths = createMemo(() => {
+    const map = new Map<string, number>()
+    for (const row of rows()) map.set(row.sessionID, familyDepth(rows(), row.sessionID))
+    return map
+  })
+  const depthOf = (sessionID: string) => depths().get(sessionID) || 0
+  const parentLabel = (row: DesktopRow) => {
+    const parent = rows().find((r) => r.sessionID === row.parentID)
+    return parent ? parent.agent || "session" : "root"
+  }
 
   const barWidth = (tokens: number) => {
     const total = root()?.ctx || 0
@@ -382,7 +422,7 @@ export function ContextPanel(props: { session: MountedSession }) {
   const familyTotal = () => sumCtx(rows())
 
   // Tail summary for the "+N more" row when some children are hidden.
-  const tail = createMemo(() => familyTail(children().hidden, familyTotal()))
+  const tail = createMemo(() => familyTail(list().hidden, familyTotal()))
 
   // Whole family's category sum, the same "family cats" line the TUI log prints:
   // DESCENDANTS only (the root's own categories are already the eight rows
@@ -522,8 +562,24 @@ export function ContextPanel(props: { session: MountedSession }) {
                     <span style={styles.value}>{fmt(familyTotal())}</span>
                     <span style={styles.share}>{rows().length} sessions</span>
                   </div>
-                  <div style={styles.title}>
-                    Subagents ({childCount()})
+                  <div style={styles.titleRow}>
+                    <span style={styles.title}>Subagents ({childCount()})</span>
+                    <span
+                      style={styles.toggle}
+                      role="button"
+                      tabindex={0}
+                      title={
+                        tree()
+                          ? "Sort by context usage instead"
+                          : "Show the parent/child tree"
+                      }
+                      on:click={() => setTree(!tree())}
+                      on:keydown={(event: KeyboardEvent) =>
+                        activate(event, () => setTree(!tree()))
+                      }
+                    >
+                      {tree() ? "by size" : "tree"}
+                    </span>
                   </div>
                   <Show when={familyCats()}>
                     <div style={styles.subCats} title="Category totals across every descendant session">
@@ -531,13 +587,16 @@ export function ContextPanel(props: { session: MountedSession }) {
                     </div>
                   </Show>
                   <div style={styles.section}>
-                  <For each={children().shown}>
+                  <For each={list().shown}>
                     {(child) => (
                       <div
-                        style={styles.subRow}
+                        style={{
+                          ...styles.subRow,
+                          "padding-left": `${7 + Math.max(0, depthOf(child.sessionID) - 1) * 14}px`,
+                        }}
                         role="button"
                         tabindex={0}
-                        title={`Open session ${child.sessionID}`}
+                        title={`Open session ${child.sessionID} · depth ${depthOf(child.sessionID)} · under ${parentLabel(child)}`}
                         on:click={() => openSession(child)}
                         on:keydown={(event: KeyboardEvent) =>
                           activate(event, () => openSession(child))
@@ -545,6 +604,9 @@ export function ContextPanel(props: { session: MountedSession }) {
                       >
                         <div style={styles.sub}>
                           <span style={styles.subName} title={modelLabel(child)}>
+                            <Show when={depthOf(child.sessionID) >= 2}>
+                              <span style={styles.depth}>L{depthOf(child.sessionID)}</span>
+                            </Show>
                             {child.agent || "sub"}
                             <Show when={child.modelID && child.modelID !== (root()?.modelID ?? "")}>
                               <span style={styles.subModel}> · {child.modelID}</span>
@@ -563,7 +625,7 @@ export function ContextPanel(props: { session: MountedSession }) {
                       </div>
                     )}
                   </For>
-                  <Show when={children().hidden.length > 0}>
+                  <Show when={list().hidden.length > 0}>
                     <div style={styles.subMore}>
                       <span style={styles.subName}>+{tail().count} more</span>
                       <span style={styles.value}>
