@@ -4,6 +4,17 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.2 - 2026-12-01
+
+- **The Desktop panel owns its scrollbar and reads as one hierarchy.** The side
+  region gives the panel a fixed height and does not scroll it, so the root now
+  scrolls (`height: 100%`, `overflow-y: auto`) - a family of 100+ rows was
+  clipped with no way to reach the rest. Values use a monospace/tabular face,
+  section titles are uppercase and letterspaced, subagent rows are cards, and
+  the family total is a distinct block, so categories no longer merge into one
+  wall of text. (2.0.1 shipped the subagent list rework below but not this
+  layout pass.)
+
 ## 2.0.1 - 2026-12-01
 
 - **The Desktop subagent list is no longer a dead end (2.0.0 follow-up).** A

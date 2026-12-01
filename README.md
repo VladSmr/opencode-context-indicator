@@ -314,9 +314,10 @@ TUI log), and **clicking a subagent row
 opens that session's tab** - its own eight-category breakdown is then one click
 away. The cap honours `OPENCODE_CONTEXT_INDICATOR_MAX_FAMILY_ROWS` (the server
 sends the effective value over RPC, so the window obeys it without a rebuild).
-Category rows with a measured **zero** are omitted (a fresh session keeps the
-full eight-row layout). The header tooltip carries `provider/model`; a subagent
-on a **different model** shows it next to its agent name.
+The panel owns its scrollbar, so a family of hundreds of rows is reachable. Category rows with a measured **zero**
+are omitted (a fresh session keeps the full eight-row layout). The header tooltip
+carries `provider/model`; a subagent on a **different model** shows it next to
+its agent name.
 
 **Composer pill**: `38% ctx` above the composer, amber from 65 % and red from
 85 % of the usable window; clicking it opens the panel.

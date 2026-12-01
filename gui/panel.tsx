@@ -114,62 +114,86 @@ function percent(part: number, total: number): string {
   return `${((part / total) * 100).toFixed(0)}%`
 }
 
-// Grid-like rows without a table element: a table would fight the host's row
-// heights in a narrow region, and every value is a single short cell.
 const styles = {
+  // The side region gives the panel a fixed height and does not scroll it: the
+  // root must own the scrollbar, or a family with 100+ rows is clipped at the
+  // bottom with no way to reach the rest.
   panel: {
     display: "flex",
     "flex-direction": "column",
-    gap: "10px",
-    padding: "12px",
+    gap: "14px",
+    padding: "12px 12px 18px",
     "font-size": "12px",
     "line-height": "1.45",
+    height: "100%",
+    "max-height": "100%",
+    flex: "1 1 auto",
+    "min-height": "0",
+    "box-sizing": "border-box",
+    "overflow-y": "auto",
+    "overflow-x": "hidden",
+    "overscroll-behavior": "contain",
+    "scrollbar-width": "thin",
   },
   hint: {
     opacity: "0.65",
     "font-size": "12px",
+    "line-height": "1.6",
   },
   header: {
     display: "flex",
     "align-items": "baseline",
     "justify-content": "space-between",
     gap: "8px",
+    padding: "0 0 8px",
+    "border-bottom": "1px solid rgba(128,128,128,0.22)",
   },
   model: {
-    "font-weight": "600",
+    "font-size": "13px",
+    "font-weight": "650",
+    "letter-spacing": "0.2px",
     overflow: "hidden",
     "text-overflow": "ellipsis",
     "white-space": "nowrap",
   },
   total: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "12px",
+    "font-weight": "600",
     "font-variant-numeric": "tabular-nums",
     "white-space": "nowrap",
   },
   section: {
     display: "flex",
     "flex-direction": "column",
-    gap: "6px",
+    gap: "3px",
   },
   row: {
     display: "grid",
-    "grid-template-columns": "1fr auto 64px auto",
+    "grid-template-columns": "minmax(0, 1fr) 56px 72px 42px",
     "align-items": "center",
-    gap: "6px",
+    gap: "8px",
+    padding: "1px 0",
   },
   label: {
-    opacity: "0.8",
+    "font-size": "11px",
+    opacity: "0.72",
     overflow: "hidden",
     "text-overflow": "ellipsis",
     "white-space": "nowrap",
   },
   value: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "11.5px",
+    "font-weight": "500",
     "font-variant-numeric": "tabular-nums",
+    "text-align": "right",
   },
   track: {
     height: "4px",
     "border-radius": "2px",
     background: "currentColor",
-    opacity: "0.15",
+    opacity: "0.12",
     overflow: "hidden",
   },
   fill: {
@@ -179,49 +203,68 @@ const styles = {
     opacity: "0.9",
   },
   share: {
-    opacity: "0.65",
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "10px",
+    opacity: "0.55",
     "text-align": "right",
     "font-variant-numeric": "tabular-nums",
   },
   meta: {
     display: "flex",
-    gap: "8px",
-    opacity: "0.6",
-    "font-size": "11px",
+    "flex-wrap": "wrap",
+    gap: "4px 10px",
+    opacity: "0.55",
+    "font-size": "10px",
+    "letter-spacing": "0.1px",
+  },
+  subRow: {
+    display: "flex",
+    "flex-direction": "column",
+    gap: "2px",
+    padding: "5px 7px",
+    "border-radius": "5px",
+    background: "rgba(128,128,128,0.06)",
+    "border": "1px solid rgba(128,128,128,0.10)",
+    "box-sizing": "border-box",
+    cursor: "pointer",
   },
   sub: {
     display: "flex",
     "justify-content": "space-between",
+    "align-items": "baseline",
     gap: "8px",
     "font-size": "11px",
   },
   totalRow: {
     display: "grid",
-    "grid-template-columns": "1fr auto auto",
+    "grid-template-columns": "minmax(0, 1fr) auto auto",
     "align-items": "center",
-    gap: "6px",
-    "padding-top": "6px",
-    "border-top": "1px solid rgba(128,128,128,0.3)",
-    "font-weight": "600",
+    gap: "8px",
+    padding: "7px 9px",
+    "border-radius": "6px",
+    background: "rgba(128,128,128,0.10)",
+    "border": "1px solid rgba(128,128,128,0.16)",
+    "font-weight": "650",
+    "box-sizing": "border-box",
   },
   subName: {
     overflow: "hidden",
     "text-overflow": "ellipsis",
     "white-space": "nowrap",
-    opacity: "0.85",
+    opacity: "0.9",
+    "font-size": "11px",
+    "font-weight": "550",
   },
   subModel: {
-    opacity: "0.6",
-  },
-  subRow: {
-    display: "flex",
-    "flex-direction": "column",
-    gap: "1px",
-    cursor: "pointer",
-  },
-  subCats: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
     "font-size": "10px",
     opacity: "0.55",
+  },
+  subCats: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "10px",
+    opacity: "0.5",
+    "letter-spacing": "0.02em",
     "font-variant-numeric": "tabular-nums",
     overflow: "hidden",
     "text-overflow": "ellipsis",
@@ -231,19 +274,26 @@ const styles = {
     display: "flex",
     "justify-content": "space-between",
     gap: "8px",
-    "font-size": "11px",
+    padding: "3px 7px",
+    "font-size": "10px",
     opacity: "0.5",
   },
   link: {
+    "align-self": "flex-start",
     "font-size": "11px",
-    opacity: "0.75",
+    "font-weight": "600",
+    padding: "4px 8px",
+    "border-radius": "5px",
+    background: "rgba(128,128,128,0.12)",
     cursor: "pointer",
-    "text-decoration": "underline",
-    "text-underline-offset": "2px",
   },
   title: {
-    "font-weight": "600",
-    opacity: "0.85",
+    "font-size": "10px",
+    "font-weight": "650",
+    "letter-spacing": "0.07em",
+    "text-transform": "uppercase",
+    opacity: "0.5",
+    padding: "2px 0 0",
   },
 } as const
 
@@ -463,23 +513,24 @@ export function ContextPanel(props: { session: MountedSession }) {
               </div>
 
               <Show when={childCount() > 0}>
-                <div
-                  style={styles.totalRow}
-                  title="Sum of each session's own context usage (every session has its own window)"
-                >
-                  <span style={styles.label}>Family total</span>
-                  <span style={styles.value}>{fmt(familyTotal())}</span>
-                  <span style={styles.share}>{rows().length} sessions</span>
-                </div>
-                <div style={styles.title}>
-                  Subagents ({childCount()})
-                </div>
-                <Show when={familyCats()}>
-                  <div style={styles.subCats} title="Category totals across every descendant session">
-                    Family cats {familyCats()}
-                  </div>
-                </Show>
                 <div style={styles.section}>
+                  <div
+                    style={styles.totalRow}
+                    title="Sum of each session's own context usage (every session has its own window)"
+                  >
+                    <span style={styles.label}>Family total</span>
+                    <span style={styles.value}>{fmt(familyTotal())}</span>
+                    <span style={styles.share}>{rows().length} sessions</span>
+                  </div>
+                  <div style={styles.title}>
+                    Subagents ({childCount()})
+                  </div>
+                  <Show when={familyCats()}>
+                    <div style={styles.subCats} title="Category totals across every descendant session">
+                      Family cats {familyCats()}
+                    </div>
+                  </Show>
+                  <div style={styles.section}>
                   <For each={children().shown}>
                     {(child) => (
                       <div
@@ -536,6 +587,7 @@ export function ContextPanel(props: { session: MountedSession }) {
                         : `Show all (${childCount()})`}
                     </div>
                   </Show>
+                </div>
                 </div>
               </Show>
             </>

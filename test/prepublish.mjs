@@ -5212,6 +5212,11 @@ console.log("\n(g) Desktop GUI bundle...");
     if (!panelSrc.includes("ctx.tabs") || !panelSrc.includes("openSession(")) {
       fatal("gui/panel.tsx no longer opens a subagent session (ctx.tabs.open) - the rows are inert");
     }
+    // The side region does not scroll panel content: the root must keep its own
+    // scrollbar, or a long family is clipped at the bottom with no way down.
+    if (!panelSrc.includes('"overflow-y": "auto"')) {
+      fatal("gui/panel.tsx lost its own vertical scroll - a long family stops being reachable");
+    }
     const moreAt = panelSrc.indexOf("+{tail().count} more");
     if (moreAt < 0) {
       fatal('gui/panel.tsx lost the "+N more" tail - hidden rows would be invisible');
