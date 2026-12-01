@@ -440,10 +440,22 @@ export function BreakdownPanel(props: {
   // includes registered sessions that never served a step; falls back to our
   // state.json walk), searchable by title/model, each option carrying its own
   // cost and a running marker. Enter navigates.
+  // The "s" picker needs the host dialog API (opencode 2.0.23+). Without it the
+  // tail hint would promise a key that only shows a toast, so print the hint
+  // only when the picker can actually open.
+  function hostDialog() {
+    const dialog = context?.ui?.dialog
+    return dialog && typeof dialog.select === "function" ? dialog : undefined
+  }
+
+  function pickerAvailable(): boolean {
+    return hostDialog() !== undefined
+  }
+
   function openPicker(): void {
     if (pickerOpen) return
-    const dialog = context?.ui?.dialog
-    if (!dialog || typeof dialog.select !== "function") {
+    const dialog = hostDialog()
+    if (!dialog) {
       try {
         context?.ui?.toast?.show({
           message: "session picker requires opencode 2.0.23+",
@@ -706,7 +718,11 @@ export function BreakdownPanel(props: {
                   ...s.shown.map((e) => mutedText(() => row(e, false))),
                   s.hidden.length === 0
                     ? null
-                    : mutedText(() => familyTail(s.hidden, sumCtx(data().rows)).text),
+                    : mutedText(
+                        () =>
+                          familyTail(s.hidden, sumCtx(data().rows)).text +
+                          (pickerAvailable() ? " [s: all sessions]" : ""),
+                      ),
                 ]
               })(),
               comp(Show, {

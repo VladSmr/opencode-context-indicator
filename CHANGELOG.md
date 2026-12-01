@@ -4,6 +4,25 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.1 - 2026-12-01
+
+- **The Desktop subagent list is no longer a dead end (2.0.0 follow-up).** A
+  family with more than 20 children showed a static `+N more` line that could
+  not be opened: the hidden rows counted in the family total but were
+  unreachable. The Desktop tab now offers **Show all (N)** / **Collapse**, so
+  every measured session in the family can be inspected. Each subagent row also
+  carries its own **category line** (`u 1.2k · a 3.4k · r 900 · t 450`) from the
+  data already on the RPC row, the family total gains a summed **Family cats**
+  line (descendants only, like the TUI log), and clicking a subagent row
+  **opens that session's tab**
+  (`ctx.tabs.open`), so its own breakdown is one click away. The TUI `/cx` tail
+  gained a `[s: all sessions]` hint pointing at the existing `s` family-session
+  picker.
+- **`OPENCODE_CONTEXT_INDICATOR_MAX_FAMILY_ROWS`** sets the visible-row cap for
+  both surfaces (default 20; `0` hides every child row, a large value shows the
+  whole family). The server reads it and sends the effective value over the
+  Desktop RPC, so the window honours it without a rebuild. No state.json change.
+
 ## 2.0.0 - 2026-11-30
 
 - **Before-compaction numbers are no longer lost (B9).** After an automatic or

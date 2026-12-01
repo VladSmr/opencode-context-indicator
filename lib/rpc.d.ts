@@ -47,6 +47,11 @@ export interface DesktopRow {
 /** Output of the `family` method. */
 export interface DesktopFamilyResult {
   readonly rows: readonly DesktopRow[]
+  /**
+   * Effective visible-row cap (env override read server-side); 0 hides all children.
+   * Optional on the wire so a newer window can talk to an older server.
+   */
+  readonly maxRows?: number
 }
 
 export declare const DesktopContextRpc: Rpc.PortableDefinition

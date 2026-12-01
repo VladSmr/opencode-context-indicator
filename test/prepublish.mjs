@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T61, T57l (164 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T62, T57l (165 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -2709,6 +2709,14 @@ check("T31 desktop RPC registers and answers with the session family", () => {
   assert(rootRow.usable > 0, "usable window resolved");
   assert(t31Empty.rows.length === 0, "a missing sessionID answers with no rows");
   assert(
+    typeof t31Answer.maxRows === "number" && t31Answer.maxRows >= 0,
+    `the family result must carry the effective row cap (got ${t31Answer.maxRows})`,
+  );
+  assert(
+    t31Answer.maxRows === formatMod.maxFamilyRows(),
+    `the server must send the env-effective cap (${t31Answer.maxRows} != ${formatMod.maxFamilyRows()})`,
+  );
+  assert(
     t31Unknown.rows.length === 0,
     "an unmeasured session answers with no rows, not a zero row",
   );
@@ -4127,6 +4135,14 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
     );
     assert(worst.text.endsWith(" (100%)"), `tail must end with the share: "${worst.text}"`);
     assert(worst.text.length <= 60, `the tail is ${worst.text.length} columns at the default 60: "${worst.text}"`);
+    // The TUI appends " [s: all sessions]" when the host has the picker. The
+    // composed line is what the user sees, so it must still fit the 60-column
+    // panel: 43 columns in the worst case today.
+    const hint = " [s: all sessions]";
+    assert(
+      (worst.text + hint).length <= 60,
+      `the tail plus the picker hint is ${(worst.text + hint).length} columns: "${worst.text}${hint}"`,
+    );
     // The tail of the real split above keeps the hidden sum and the family share.
     const split = formatMod.splitFamily(family);
     const tail = formatMod.familyTail(split.hidden, formatMod.sumCtx(family));
@@ -4139,6 +4155,46 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
     assert(formatMod.familyTail([], 0).text === "+0 more - 0", "an empty tail still reads cleanly");
   });
 }
+
+// T62 - visible-row cap: MAX_FAMILY_ROWS is the default, the env override is
+// honoured (so both surfaces lift the cap without a rebuild), the root is never
+// capped, and an explicit huge limit (the Desktop "Show all" path) hides
+// nothing.
+check("T62 maxFamilyRows: env override caps the family list", () => {
+  const key = "OPENCODE_CONTEXT_INDICATOR_MAX_FAMILY_ROWS";
+  const prev = process.env[key];
+  try {
+    delete process.env[key];
+    assert(
+      formatMod.maxFamilyRows() === 20,
+      `default must be 20, got ${formatMod.maxFamilyRows()}`,
+    );
+    const fam = [{ sessionID: "ses_T62ROOT", ctx: 5000 }];
+    for (let i = 0; i < 6; i++) {
+      fam.push({ sessionID: `ses_T62_${i}`, ctx: 1000 - i });
+    }
+    assert(formatMod.splitFamily(fam).shown.length === 6, "default: all 6 children shown");
+    process.env[key] = "2";
+    assert(formatMod.maxFamilyRows() === 2, "env 2 is honoured");
+    const two = formatMod.splitFamily(fam);
+    assert(two.shown.length === 2 && two.hidden.length === 4, "env cap keeps 2, hides 4");
+    assert(two.root.sessionID === "ses_T62ROOT", "the root is never capped");
+    process.env[key] = "garbage";
+    assert(formatMod.maxFamilyRows() === 20, "invalid env falls back to 20");
+    process.env[key] = "-3";
+    assert(formatMod.maxFamilyRows() === 20, "negative env falls back to 20");
+    process.env[key] = "0";
+    const zero = formatMod.splitFamily(fam);
+    assert(zero.shown.length === 0 && zero.hidden.length === 6, "0 hides every child");
+    assert(
+      formatMod.splitFamily(fam, Number.MAX_SAFE_INTEGER).hidden.length === 0,
+      "a huge limit (the Show all path) hides nothing",
+    );
+  } finally {
+    if (prev === undefined) delete process.env[key];
+    else process.env[key] = prev;
+  }
+});
 
 // ---------------------------------------------------------------------------
 // T46 - state.json retention (B2). The old blind `sort(updatedAt).slice(256)`
@@ -4939,7 +4995,7 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T61, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T62, T57l)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -5091,7 +5147,7 @@ console.log("\n(g) Desktop GUI bundle...");
   }
   // The family-total row must survive minification: its label is user-visible
   // and the row is the only place the summed family usage is shown.
-  for (const needle of ["Family total", "Subagents"]) {
+  for (const needle of ["Family total", "Family cats", "Subagents"]) {
     if (!bundle.includes(needle)) {
       fatal(`${bundleRel} lost the family-total row (missing "${needle}") - rebuild it`);
     }
@@ -5126,11 +5182,35 @@ console.log("\n(g) Desktop GUI bundle...");
     // the split (shown + one hidden tail) instead of every child. If this
     // drifts back to a plain `children()` list, the panel fills several screens
     // again while the unit tests (T45) keep passing on the helper alone.
-    if (!/const children\s*=\s*createMemo\(\(\)\s*=>\s*splitFamily\(rows\(\)\)\)/.test(panelSrc)) {
-      fatal("the subagent list no longer goes through splitFamily(rows()) - the row cap was dropped");
+    if (
+      !panelSrc.includes(
+        "splitFamily(rows(), expanded() ? Number.MAX_SAFE_INTEGER : maxRows())",
+      )
+    ) {
+      fatal("the subagent list no longer goes through splitFamily(rows(), cap) - the row cap was dropped");
     }
     if (!panelSrc.includes("<For each={children().shown}>")) {
       fatal("the Desktop list must render the SHOWN split rows, not every child");
+    }
+    // Hidden rows must be reachable: an expand control flips `expanded`, which
+    // lifts the cap. A static "+N more" was the original dead end.
+    if (!panelSrc.includes("Show all (") || !panelSrc.includes("setExpanded(")) {
+      fatal('gui/panel.tsx lost the "Show all" expand control - hidden rows are unreachable again');
+    }
+    // Every subagent row carries its own category line (already on the wire row)
+    // and opens that session when clicked. Losing either silently degrades the
+    // tab back to "ctx only, no way to the child".
+    if (!panelSrc.includes("catLine(") || !panelSrc.includes("Family cats")) {
+      fatal("gui/panel.tsx lost the per-subagent / family category lines - the breakdown is gone");
+    }
+    // The summed line must match the canonical /cx "family cats": DESCENDANTS
+    // only (the root's own categories are the eight rows above), or the two
+    // surfaces would print different numbers under the same name.
+    if (!panelSrc.includes("rows().slice(1)")) {
+      fatal("the Family cats line no longer excludes the root - it would double-count the session");
+    }
+    if (!panelSrc.includes("ctx.tabs") || !panelSrc.includes("openSession(")) {
+      fatal("gui/panel.tsx no longer opens a subagent session (ctx.tabs.open) - the rows are inert");
     }
     const moreAt = panelSrc.indexOf("+{tail().count} more");
     if (moreAt < 0) {

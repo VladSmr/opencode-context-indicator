@@ -16,9 +16,26 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
-import { fmt, splitFamily, familyTail, sumCtx } from "../lib/format.js"
+import { fmt, splitFamily, familyTail, sumCtx, maxFamilyRows } from "../lib/format.js"
 
 const POLL_MS = 1500
+
+// One warning per window, not one per click: a host without ctx.tabs should not
+// flood the console when a user clicks several rows.
+let warnedTabApi = false
+
+function warnTabApiOnce(err?: unknown) {
+  if (warnedTabApi) return
+  warnedTabApi = true
+  try {
+    console.warn(
+      "[context-indicator] ctx.tabs is unavailable: subagent rows cannot open their session",
+      err,
+    )
+  } catch {
+    /* console is best-effort */
+  }
+}
 
 // Order matters: the biggest movers (system prompt and tool schemas are fixed
 // cost, the conversation grows) read top-down like the TUI panel.
@@ -34,6 +51,30 @@ const CATEGORIES = [
 ] as const
 
 type Category = (typeof CATEGORIES)[number]
+
+// Short category labels for the compact lines under a subagent row and under
+// the family total - the same letters the TUI log uses (u/a/r/t). The narrow
+// side region cannot carry eight labelled rows per child.
+const CAT_SHORT = [
+  ["system", "s"],
+  ["toolSchemas", "ts"],
+  ["user", "u"],
+  ["assistant", "a"],
+  ["reasoning", "r"],
+  ["toolArgs", "t"],
+  ["toolOut", "to"],
+  ["other", "o"],
+] as const
+
+type CatKey = (typeof CAT_SHORT)[number][0]
+
+// "u 1.2k · a 3.4k · r 900" - only measured categories, so a session without
+// reasoning does not print a zero it never had.
+function catLine(row: Partial<Record<CatKey, number>>): string {
+  return CAT_SHORT.filter(([key]) => (row[key] || 0) > 0)
+    .map(([key, label]) => `${label} ${fmt(row[key] || 0)}`)
+    .join(" · ")
+}
 
 // A category that measured zero costs a row and says nothing: a real panel
 // showed "Other 0 0%" under eight fixed rows. Zero rows are dropped, but the
@@ -172,12 +213,33 @@ const styles = {
   subModel: {
     opacity: "0.6",
   },
+  subRow: {
+    display: "flex",
+    "flex-direction": "column",
+    gap: "1px",
+    cursor: "pointer",
+  },
+  subCats: {
+    "font-size": "10px",
+    opacity: "0.55",
+    "font-variant-numeric": "tabular-nums",
+    overflow: "hidden",
+    "text-overflow": "ellipsis",
+    "white-space": "nowrap",
+  },
   subMore: {
     display: "flex",
     "justify-content": "space-between",
     gap: "8px",
     "font-size": "11px",
     opacity: "0.5",
+  },
+  link: {
+    "font-size": "11px",
+    opacity: "0.75",
+    cursor: "pointer",
+    "text-decoration": "underline",
+    "text-underline-offset": "2px",
   },
   title: {
     "font-weight": "600",
@@ -190,6 +252,12 @@ export function ContextPanel(props: { session: MountedSession }) {
   const [rows, setRows] = createSignal<readonly DesktopRow[]>([])
   const [error, setError] = createSignal("")
   const [loaded, setLoaded] = createSignal(false)
+  // Visible-row cap: the server sends its effective value (env override read
+  // where process.env exists); the local fallback covers a server without it.
+  const [maxRows, setMaxRows] = createSignal(maxFamilyRows())
+  // "Show all" expands the subagent list past the cap. Kept OUTSIDE the poll so
+  // it does not collapse every 1.5 s; reset when the panel switches session.
+  const [expanded, setExpanded] = createSignal(false)
 
   createEffect(() => {
     const sessionID = props.session.id
@@ -201,6 +269,8 @@ export function ContextPanel(props: { session: MountedSession }) {
     // Never show another session's numbers while this one loads.
     setRows([])
     setError("")
+    setExpanded(false)
+    setMaxRows(maxFamilyRows())
 
     const load = async () => {
       if (disposed || pending) return
@@ -211,6 +281,9 @@ export function ContextPanel(props: { session: MountedSession }) {
           .family({ sessionID })) as DesktopFamilyResult | undefined
         if (disposed) return
         setRows(Array.isArray(result?.rows) ? result.rows : [])
+        if (typeof result?.maxRows === "number" && result.maxRows >= 0) {
+          setMaxRows(Math.floor(result.maxRows))
+        }
         setError("")
       } catch (err) {
         // A missing server part, an older plugin build or a restarting server
@@ -236,7 +309,17 @@ export function ContextPanel(props: { session: MountedSession }) {
   // is the parentID walk order, which buries the session that is actually eating
   // the window. splitFamily() re-sorts children; a memo keeps the work out of
   // every reactive read (the split is read four times per render pass).
-  const children = createMemo(() => splitFamily(rows()))
+  // Expanded ("Show all") raises the limit past the cap and lets the panel's
+  // own scrollbar carry a long family.
+  const children = createMemo(() =>
+    splitFamily(rows(), expanded() ? Number.MAX_SAFE_INTEGER : maxRows()),
+  )
+
+  // Total child count is independent of the cap (shown + hidden).
+  const childCount = createMemo(
+    () => children().shown.length + children().hidden.length,
+  )
+  const canExpand = createMemo(() => childCount() > maxRows())
 
   const barWidth = (tokens: number) => {
     const total = root()?.ctx || 0
@@ -250,6 +333,57 @@ export function ContextPanel(props: { session: MountedSession }) {
 
   // Tail summary for the "+N more" row when some children are hidden.
   const tail = createMemo(() => familyTail(children().hidden, familyTotal()))
+
+  // Whole family's category sum, the same "family cats" line the TUI log prints:
+  // DESCENDANTS only (the root's own categories are already the eight rows
+  // above). rows() holds every measured member (the display cap only trims the
+  // list), so the sum covers every descendant.
+  const familyCats = createMemo(() => {
+    const totals: Record<CatKey, number> = {
+      system: 0,
+      toolSchemas: 0,
+      user: 0,
+      assistant: 0,
+      reasoning: 0,
+      toolArgs: 0,
+      toolOut: 0,
+      other: 0,
+    }
+    for (const row of rows().slice(1)) {
+      for (const [key] of CAT_SHORT) {
+        totals[key] += row[key] || 0
+      }
+    }
+    return catLine(totals)
+  })
+
+  // Open a subagent's own session tab, as clicking it in the session list does.
+  // ctx.tabs arrived with the GUI host; optional chaining would swallow the
+  // absence silently, so say it once instead of pretending the row is inert by
+  // design.
+  const openSession = (row: DesktopRow) => {
+    if (typeof ctx.tabs?.open !== "function") {
+      warnTabApiOnce()
+      return
+    }
+    try {
+      ctx.tabs.open(
+        { server: props.session.server.id, id: row.sessionID },
+        { focus: true },
+      )
+    } catch (err) {
+      warnTabApiOnce(err)
+    }
+  }
+
+  // Enter/Space on a role="button" row, shared by the subagent rows and the
+  // Show all / Collapse control.
+  const activate = (event: KeyboardEvent, run: () => void) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault()
+      run()
+    }
+  }
 
   return (
     <div style={styles.panel}>
@@ -328,7 +462,7 @@ export function ContextPanel(props: { session: MountedSession }) {
                 </Show>
               </div>
 
-              <Show when={children().shown.length + children().hidden.length > 0}>
+              <Show when={childCount() > 0}>
                 <div
                   style={styles.totalRow}
                   title="Sum of each session's own context usage (every session has its own window)"
@@ -338,24 +472,43 @@ export function ContextPanel(props: { session: MountedSession }) {
                   <span style={styles.share}>{rows().length} sessions</span>
                 </div>
                 <div style={styles.title}>
-                  Subagents ({children().shown.length + children().hidden.length})
+                  Subagents ({childCount()})
                 </div>
+                <Show when={familyCats()}>
+                  <div style={styles.subCats} title="Category totals across every descendant session">
+                    Family cats {familyCats()}
+                  </div>
+                </Show>
                 <div style={styles.section}>
                   <For each={children().shown}>
                     {(child) => (
-                      <div style={styles.sub}>
-                        <span style={styles.subName} title={modelLabel(child)}>
-                          {child.agent || "sub"}
-                          <Show when={child.modelID && child.modelID !== (root()?.modelID ?? "")}>
-                            <span style={styles.subModel}> · {child.modelID}</span>
-                          </Show>
-                        </span>
-                        <span style={styles.value}>
-                          {fmt(child.ctx)}
-                          {child.usable > 0
-                            ? ` (${percent(child.ctx, child.usable)})`
-                            : ""}
-                        </span>
+                      <div
+                        style={styles.subRow}
+                        role="button"
+                        tabindex={0}
+                        title={`Open session ${child.sessionID}`}
+                        on:click={() => openSession(child)}
+                        on:keydown={(event: KeyboardEvent) =>
+                          activate(event, () => openSession(child))
+                        }
+                      >
+                        <div style={styles.sub}>
+                          <span style={styles.subName} title={modelLabel(child)}>
+                            {child.agent || "sub"}
+                            <Show when={child.modelID && child.modelID !== (root()?.modelID ?? "")}>
+                              <span style={styles.subModel}> · {child.modelID}</span>
+                            </Show>
+                          </span>
+                          <span style={styles.value}>
+                            {fmt(child.ctx)}
+                            {child.usable > 0
+                              ? ` (${percent(child.ctx, child.usable)})`
+                              : ""}
+                          </span>
+                        </div>
+                        <Show when={catLine(child)}>
+                          {(line) => <div style={styles.subCats}>{line()}</div>}
+                        </Show>
                       </div>
                     )}
                   </For>
@@ -366,6 +519,21 @@ export function ContextPanel(props: { session: MountedSession }) {
                         {fmt(tail().hiddenCtx)}
                         {tail().percent === null ? "" : ` (${tail().percent}%)`}
                       </span>
+                    </div>
+                  </Show>
+                  <Show when={canExpand() || expanded()}>
+                    <div
+                      style={styles.link}
+                      role="button"
+                      tabindex={0}
+                      on:click={() => setExpanded(!expanded())}
+                      on:keydown={(event: KeyboardEvent) =>
+                        activate(event, () => setExpanded(!expanded()))
+                      }
+                    >
+                      {expanded()
+                        ? "Collapse"
+                        : `Show all (${childCount()})`}
                     </div>
                   </Show>
                 </div>

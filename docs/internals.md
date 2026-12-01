@@ -124,7 +124,8 @@ in the sum.
 **Per-child rows.** Only **direct children** (depth 1 from the root) get a
 per-child row in the log. Each row shows: last-8-chars of the session ID,
 `ctx=N` (or `no-data`), the context fill `%`, and the child's own category
-split when the entry was measured. Rows are capped at 20 (`MAX_FAMILY_ROWS`);
+split when the entry was measured. Rows are capped at 20 by default
+(`MAX_FAMILY_ROWS`, overridable with `OPENCODE_CONTEXT_INDICATOR_MAX_FAMILY_ROWS`);
 the total arithmetic (input/output/reasoning, family categories) sums **every
 row regardless of display cap** — the house invariant from B1.
 
@@ -244,6 +245,17 @@ answers from `state.json` plus its in-memory caches once the session has been
 measured; a session this instance never observed live costs at most one
 `session.get()` per instance, not per poll), and polling recovers by itself when
 the desktop app's background server restarts.
+
+The result carries `rows` plus `maxRows` — the effective visible-row cap (the
+env override is read server-side, where `process.env` exists; the window has no
+`process`). The window splits `rows` with that cap and offers **Show all**
+(an explicit huge limit) / **Collapse**, so hidden rows are reachable instead of
+a dead `+N more` line. Every row already carries the eight categories, so the
+panel renders a compact per-subagent category line and a summed `Family cats`
+line (descendants only, matching `/cx`) without touching the wire; clicking a row calls
+`ctx.tabs.open({ server, id }, { focus: true })` to show that session. The TUI
+panel reads the env directly and prints `[s: all sessions]` next to its tail
+(the `s` picker is uncapped).
 
 ## `state.json` fields
 
