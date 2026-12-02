@@ -34,6 +34,12 @@ export interface DesktopRow {
   readonly source: string
   /** ISO timestamp of the measurement; "" when unknown. */
   readonly updatedAt: string
+  /**
+   * Host session creation time (first launch), else the first write this plugin
+   * made for the session; "" when unknown. Optional on the wire: a window may
+   * talk to an older server that does not emit it yet.
+   */
+  readonly startedAt?: string
   /** The session was compacted after this measurement. */
   readonly stale: boolean
   /** Context tokens BEFORE the most recent compaction (B9); 0 when absent. */

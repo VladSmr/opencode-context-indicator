@@ -304,20 +304,31 @@ then a **`Family total`** row (the sum of every session's own `ctx` plus the
 session count - each session has its own window, so this is token spend, not one
 window's fill) and one line per subagent with its own window and percentage.
 The total sits above the list so it stays visible for hundreds of sessions; the
-list itself is capped at the **20 heaviest subagents** (as in the TUI panel) and
-the rest collapse into a muted `+N more` row
-showing their summed `ctx` and share. **Show all (N)** expands the list past the
-cap (the panel scrolls); **Collapse** restores it. Each subagent row carries a
+list itself is capped at **20 rows in the selected order** (the default tree
+order keeps the first 20 in the parent-first walk; `by size` keeps the heaviest)
+and the rest collapse into a muted `+N more` row showing their summed `ctx` and
+share. **Show N more** adds one cap-sized page per click, **Show all (N)**
+expands the list fully (the panel scrolls) and **Collapse** restores the first
+page. Any row that owns descendants has a **caret** (`▾` / `▸`) that collapses
+its branch: the hidden descendants disappear in every sort mode while the
+toggled row and the root stay visible (`Expand branches` restores them), and a
+parent whose subtree holds more than one session shows the summed
+`family <ctx> · N sessions` line for its own subtree. Each subagent row carries a
 compact **category line** (`u 1.2k · a 3.4k · r 900 · t 450`, the TUI letters),
 the total gains a summed **`Family cats`** line (descendants only, same as the
-TUI log), and **clicking a subagent row
-opens that session's tab** - its own eight-category breakdown is then one click
-away. The cap honours `OPENCODE_CONTEXT_INDICATOR_MAX_FAMILY_ROWS` (the server
-sends the effective value over RPC, so the window obeys it without a rebuild).
+TUI log), and **clicking a subagent row opens that session's tab** - its own
+eight-category breakdown is then one click away. The cap honours
+`OPENCODE_CONTEXT_INDICATOR_MAX_FAMILY_ROWS` (the server sends the effective
+value over RPC, so the window obeys it without a rebuild); `0` hides every child
+row by default and `Show 1 more` advances from there.
 The panel owns its scrollbar, so a family of hundreds of rows is reachable. The
 subagent list is a **tree**: rows are indented by depth (`L2`, `L3`... for
-subagents of subagents) and the **by size / tree** toggle next to
-`SUBAGENTS (N)` switches between parent-first order and heaviest-first. Category
+subagents of subagents) and the sort control next to `SUBAGENTS (N)` cycles
+`tree -> by size -> by start -> by last reply` (tree is parent-first, by size is
+heaviest-first, by start is oldest launch first, by last reply is newest
+response first; unknown times sort last). The agent name is larger than the
+breakdown chips beneath it (label + value), and each row prints
+`start HH:MM:SS` / `last HH:MM:SS`. Category
 rows with a measured **zero** are omitted (a fresh session keeps the full
 eight-row layout). The header tooltip carries `provider/model`; a subagent on a
 **different model** shows it next to its agent name.
@@ -573,7 +584,7 @@ event / hook path must never throw into the caller.
 
 ```bash
 npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T63 + T57l + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T69 + T57l + GUI gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -596,7 +607,7 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 | (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and `internals.md` only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T63, T57l | **166 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache, waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the V1/V2 rollup or the B19 family aggregation |
+| (d) unit harness T1-T69, T57l | **173 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache, waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the V1/V2 rollup or the B19 family aggregation |
 | (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `package.json`, the GUI build config) or the test tree | compliance |
 | (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/` is not text-scanned) | English-only source rule |
 | (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
@@ -645,7 +656,7 @@ repo inactivity — a push or manual run re-enables them):
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
    entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
 2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 166 unit checks, via the esbuild
+3. `test/prepublish.mjs` - gates **(a)-(h)**, 173 unit checks, via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
 4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift

@@ -4,6 +4,47 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.4 - 2026-12-01
+
+- **Subagent rows are readable at a glance and can be sorted by time.** The
+  agent name is now a step larger and bolder, the token value is monospaced and
+  tabular, and the per-row category line is rendered as small label/value chips
+  instead of one dim string, so the breakdown no longer merges into the card
+  background. Each row also shows `start HH:MM:SS` and `last HH:MM:SS`.
+- **Two new sort modes.** The sort control next to `SUBAGENTS (N)` now cycles
+  `tree -> by size -> by start -> by last reply`. `by start` orders by the
+  session's first launch (host `session.get` creation time, persisted as
+  `startedAt`; the first write this plugin made, `firstSeenAt`, is the durable
+  fallback), oldest first. `by last reply` orders by the last measurement /
+  response, newest first. Unknown timestamps sort last. The cap, `Show all`,
+  `Family total` and `Family cats` work in every mode.
+- **`startedAt` / `firstSeenAt` on the state entry.** `startedAt` is captured
+  from the host session during enrichment and never moves once set;
+  `firstSeenAt` is stamped on the first write. Both are persisted without
+  clobbering a known value with null. No other schema change; the Desktop RPC
+  row gained `startedAt` as the single **optional** key, so a new window still
+  works against an older server during an upgrade.
+- **Branches collapse and the list pages.** Every row that owns descendants
+  gets a caret; collapsing hides that branch's descendants in every sort mode
+  while the toggled row and the root stay visible. `Show N more` adds one
+  cap-sized page per click, and `Show all` / `Collapse` still lift or drop the
+  cap. Rows keep a stable identity across the 1.5 s poll, so a 100+ row family
+  is no longer torn down and rebuilt on every poll. A parent whose subtree holds
+  more than one session shows `family <ctx> · N sessions`, the summed `ctx` of
+  that session and everything below it (self-inclusive, cycle-safe; each
+  subagent has its own window).
+- **`preCompaction` in the redacted export (B13).** The redacted JSON export now
+  passes the pre-compaction snapshot through as numbers plus provenance only
+  (`ctx`, `input`, `reasoning`, `cacheRead`, `cacheWrite`, `denom`,
+  `capturedAt`, `source`); message text can never reach it.
+- **Internals.** Removed the dead descendant walk in the V2 aggregation and
+  consolidated the duplicate state lookup; the borrow path now prefers the
+  entry's own `usable` over a leftover `preCompaction.denom` from an earlier
+  compaction (that denom belongs to a different window); the Desktop RPC output
+  schemas allow additional properties so a newer server cannot make an older
+  window fail validation. New tests T66-T69 cover subtree totals, collapse
+  visibility, the borrow denom priority and the cold event-borrow branch.
+
 ## 2.0.3 - 2026-12-01
 
 - **Subagents of subagents read as a tree in the Desktop tab.** The list already

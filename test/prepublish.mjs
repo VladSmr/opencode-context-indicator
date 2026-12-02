@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T63, T57l (166 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T69, T57l (173 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -818,6 +818,58 @@ check("T14 buildRedactedPayload: no preview text, no full session id, no tool ou
   // contributors must have no preview field
   assert(!payload.contributors[0].hasOwnProperty("preview"), "contributor must not have preview");
   assert(!payload.contributors[1].hasOwnProperty("preview"), "contributor must not have preview");
+});
+
+check("T14c buildRedactedPayload: preCompaction is numbers + provenance only (B13)", () => {
+  const now = new Date("2026-12-02T10:00:00.000Z");
+  const root = {
+    model: "model-alpha",
+    providerID: "test-provider",
+    ctx: 1000,
+    usable: 170000,
+    limit: 200000,
+    updatedAt: "2026-12-02T09:59:00.000Z",
+    preCompaction: {
+      ctx: 150000,
+      input: 145000,
+      reasoning: 4000,
+      cacheRead: 1200,
+      cacheWrite: 300,
+      denom: 170000,
+      capturedAt: "2026-12-02T09:50:00.000Z",
+      source: "compaction-hook",
+      note: "SENSITIVE PREVIEW",
+      categories: { user: 10 },
+    },
+  };
+  const payload = contrib.buildRedactedPayload({
+    sessionID: "ses_pre",
+    root,
+    rows: [root],
+    contributors: [],
+    now,
+    panelDenom: contrib.panelDenom,
+    panelRole: contrib.panelRole,
+    num: (v) => v || 0,
+  });
+  const pre = payload.family[0].preCompaction;
+  assert(pre && pre.ctx === 150000 && pre.input === 145000, "preCompaction numbers pass through");
+  assert(pre.denom === 170000 && pre.reasoning === 4000, "denom/reasoning pass through");
+  assert(pre.source === "compaction-hook", "source tag passes through");
+  assert(pre.capturedAt === "2026-12-02T09:50:00.000Z", "capturedAt passes through");
+  assert(!("note" in pre) && !("categories" in pre), "unknown/text keys must not pass through");
+  assert(!JSON.stringify(payload).includes("SENSITIVE PREVIEW"), "no preview text leaks via preCompaction");
+  const noPre = contrib.buildRedactedPayload({
+    sessionID: "ses_pre2",
+    root: { ...root, preCompaction: null },
+    rows: [{ ...root, preCompaction: null }],
+    contributors: [],
+    now,
+    panelDenom: contrib.panelDenom,
+    panelRole: contrib.panelRole,
+    num: (v) => v || 0,
+  });
+  assert(noPre.family[0].preCompaction === null, "a session without a snapshot exports null");
 });
 
 check("T14a buildRedactedPayload: pct rounding", () => {
@@ -2257,6 +2309,76 @@ check("T25c2 compaction hook: cold counters and no persisted entry write nothing
   assert(!read().ses_T25G, "no state entry invented for an unmeasured session");
 });
 
+// T68 - the borrow-branch priority: a cold hook borrows ctx from the persisted
+// entry, so its OWN usable window is the denominator for that same measurement.
+// A leftover preCompaction.denom is from an EARLIER compaction (potentially a
+// different window) and must lose to usable. Provenance stays "persisted-borrow".
+const seedH = read();
+seedH.ses_T25H = {
+  sessionID: "ses_T25H", parentID: null, role: "main", agent: null,
+  model: "model-alpha", providerID: "test-provider",
+  ctx: 5000, input: 4500, reasoning: 0,
+  usable: 5000, limit: 8000, reserve: 3000,
+  categories: { user: 0, assistant: 0, reasoning: 0, toolArgs: 0, toolOut: 0, system: 0, toolSchemas: 0, other: 0 },
+  source: "context-hook",
+  updatedAt: new Date().toISOString(),
+  preCompaction: {
+    ctx: 4000, input: 3600, reasoning: 0, cacheRead: null, cacheWrite: null,
+    denom: 9999, capturedAt: new Date(Date.now() - 10_000).toISOString(), source: "compaction-hook",
+  },
+};
+writeFileSync(HARNESS_STATE, JSON.stringify(seedH), "utf8");
+mod.lastKnownCtxCache.delete("ses_T25H");
+mod.lastKnownInputCache.delete("ses_T25H");
+mod.lastKnownReasoningCache.delete("ses_T25H");
+const t68Err = quietErr(() => mod.onV2Compaction({
+  sessionID: "ses_T25H",
+  messages: [{ role: "user", content: [{ type: "text", text: "u".repeat(40) }] }],
+  system: [], tools: {}, model: { id: "model-alpha", providerID: "test-provider" },
+}));
+check("T68 hook borrow: persisted usable wins over a stale preCompaction.denom", () => {
+  assert(t68Err.length === 0, `no errors: ${t68Err.join(" | ")}`);
+  const e = read().ses_T25H;
+  assert(e.preCompaction && e.preCompaction.source === "persisted-borrow", "borrowed snapshot is tagged persisted-borrow");
+  assert(e.preCompaction.ctx === 5000, `ctx borrowed from the entry, got ${e.preCompaction.ctx}`);
+  assert(
+    e.preCompaction.denom === 5000,
+    `denom must be the entry's own usable (5000), not the stale 9999, got ${e.preCompaction.denom}`,
+  );
+});
+
+// T69 - M1: the COLD event-borrow branch (session.compacted on an instance with
+// no counters but a persisted entry) is now covered: it reuses the entry's ctx
+// and its own usable as denom, and is tagged persisted-borrow.
+const seedI = read();
+seedI.ses_T25I = {
+  sessionID: "ses_T25I", parentID: null, role: "main", agent: null,
+  model: "model-alpha", providerID: "test-provider",
+  ctx: 6000, input: 5500, reasoning: 0,
+  usable: 7000, limit: 10000, reserve: 3000,
+  categories: { user: 0, assistant: 0, reasoning: 0, toolArgs: 0, toolOut: 0, system: 0, toolSchemas: 0, other: 0 },
+  source: "context-hook",
+  updatedAt: new Date().toISOString(),
+  preCompaction: {
+    ctx: 5200, input: 5000, reasoning: 0, cacheRead: null, cacheWrite: null,
+    denom: 12345, capturedAt: new Date(Date.now() - 20_000).toISOString(), source: "compaction-hook",
+  },
+};
+writeFileSync(HARNESS_STATE, JSON.stringify(seedI), "utf8");
+mod.lastKnownCtxCache.delete("ses_T25I");
+mod.lastKnownInputCache.delete("ses_T25I");
+mod.lastKnownReasoningCache.delete("ses_T25I");
+await mod.handleV2Event(mockCtx, { type: "session.compacted", id: "evt25i", data: { sessionID: "ses_T25I" } });
+check("T69 cold event-borrow: persisted ctx + own usable denom, persisted-borrow tag", () => {
+  const e = read().ses_T25I;
+  assert(e.preCompaction && e.preCompaction.source === "persisted-borrow", `source must be persisted-borrow, got ${e.preCompaction && e.preCompaction.source}`);
+  assert(e.preCompaction.ctx === 6000, `ctx borrowed from the entry, got ${e.preCompaction.ctx}`);
+  assert(
+    e.preCompaction.denom === 7000,
+    `denom must be the entry's own usable (7000), not the stale 12345, got ${e.preCompaction.denom}`,
+  );
+});
+
 // T25d - the arming guard itself: the compaction hook fires on EVERY instance
 // but its state write can legitimately FAIL (another instance holds the state
 // lock, an unsafe key, a failed rename). In that case the hook persisted
@@ -2437,6 +2559,68 @@ check("T28g family total: sums each session's own ctx, ignores bad values", () =
   }
 });
 
+// T66 - subtreeTotals() (2.0.4 Desktop): per-subtree token sum so a parent that
+// spawned its own subagents does not under-report the family it owns. Each
+// session has its own window, so the sum is informational and self-inclusive.
+check("T66 subtreeTotals: per-subtree sum, self included, cycle-safe", () => {
+  const rows = [
+    { sessionID: "ses_r", parentID: null, ctx: 100 },
+    { sessionID: "ses_a", parentID: "ses_r", ctx: 50 },
+    { sessionID: "ses_b", parentID: "ses_a", ctx: 30 },
+    { sessionID: "ses_c", parentID: "ses_r", ctx: 10 },
+  ];
+  const t = formatMod.subtreeTotals(rows);
+  assert(t.get("ses_r").ctx === 190 && t.get("ses_r").sessions === 4, "root subtree sums every descendant");
+  assert(t.get("ses_a").ctx === 80 && t.get("ses_a").sessions === 2, "mid subtree sums itself + child");
+  assert(t.get("ses_b").ctx === 30 && t.get("ses_b").sessions === 1, "leaf subtree is itself");
+  assert(t.get("ses_r").own === 100, "own is the session's own ctx");
+  // Bad ctx (negative / missing) clamps to 0.
+  const bad = formatMod.subtreeTotals([{ sessionID: "ses_z", parentID: null, ctx: -5 }]);
+  assert(bad.get("ses_z").ctx === 0, "negative ctx clamps to 0");
+  // A parentID cycle never hangs and keeps every value finite.
+  const cyc = formatMod.subtreeTotals([
+    { sessionID: "ses_x", parentID: "ses_y", ctx: 5 },
+    { sessionID: "ses_y", parentID: "ses_x", ctx: 7 },
+  ]);
+  assert(
+    cyc.size === 2 && Number.isFinite(cyc.get("ses_x").ctx) && Number.isFinite(cyc.get("ses_y").ctx),
+    "cycle is safe",
+  );
+  // Self-parent is a single-node subtree (no double count).
+  const self = formatMod.subtreeTotals([{ sessionID: "ses_s", parentID: "ses_s", ctx: 9 }]);
+  assert(self.get("ses_s").ctx === 9 && self.get("ses_s").sessions === 1, "self-parent counted once");
+  assert(formatMod.subtreeTotals(null).size === 0, "null -> empty map");
+});
+
+// T67 - familyVisibility() (2.0.4 Desktop): collapsing a branch hides its
+// DESCENDANTS in every sort mode while the toggled row and the root stay
+// visible. The panel filters first and sorts after, so this is mode-agnostic.
+check("T67 familyVisibility: collapse hides descendants only, root always visible", () => {
+  const rows = [
+    { sessionID: "ses_r", parentID: null },
+    { sessionID: "ses_a", parentID: "ses_r" },
+    { sessionID: "ses_b", parentID: "ses_a" },
+    { sessionID: "ses_c", parentID: "ses_r" },
+  ];
+  const none = formatMod.familyVisibility(rows, new Set());
+  assert(none.visible.length === 4 && none.hidden === 0, "no collapse -> every row visible");
+  const vis = formatMod.familyVisibility(rows, new Set(["ses_a"]));
+  assert(vis.visible.length === 3 && vis.hidden === 1, "collapse hides descendants, keeps the toggled row");
+  assert(
+    vis.visible.map((r) => r.sessionID).join(",") === "ses_r,ses_a,ses_c",
+    `expected root, ses_a, ses_c; got ${vis.visible.map((r) => r.sessionID).join(",")}`,
+  );
+  assert(vis.visible.some((r) => r.sessionID === "ses_a"), "the collapsed row itself stays visible");
+  const rootVis = formatMod.familyVisibility(rows, new Set(["ses_r"]));
+  assert(
+    rootVis.visible.length === 1 && rootVis.visible[0].sessionID === "ses_r" && rootVis.hidden === 3,
+    "root collapse keeps the root, hides all descendants",
+  );
+  assert(rows.length === 4, "input rows are not mutated");
+  const arr = formatMod.familyVisibility(rows, ["ses_a"]);
+  assert(arr.hidden === 1, "collapsed array accepted");
+});
+
 cacheMod.breakdownCache.delete("ses_DIFF_FRESH");
 quietErr(() => mod.writeStateFile("ses_DIFF_FRESH", "model-gamma", "test-provider", 500, 500, 0));
 const t28FreshReport = await mod.collectSessionReport(mockCtx, "ses_DIFF_FRESH", read(), 0);
@@ -2586,7 +2770,7 @@ check("T29 subagent roll-up survives a child idle, swept by the parent idle", ()
 const DESKTOP_ROW_KEYS_EXPECTED = [
   "agent", "assistant", "ctx", "input", "modelID", "other", "parentID",
   "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
-  "sessionID", "source", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
+  "sessionID", "source", "startedAt", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
   "updatedAt", "usable", "user",
 ].sort();
 const rpcMod = await import(pathToFileURL(join(repoRoot, "lib", "rpc.js")).href);
@@ -2603,8 +2787,14 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
     "DESKTOP_ROW_KEYS must list exactly the schema properties",
   );
   assert(
-    schema.required.slice().sort().join(",") === schemaKeys.join(","),
-    "every row property must be required",
+    schema.required.slice().sort().join(",") ===
+      schemaKeys.filter((key) => key !== "startedAt").join(","),
+    "every row property except startedAt must be required",
+  );
+  assert(
+    !schema.required.includes("startedAt") &&
+      Object.prototype.hasOwnProperty.call(schema.properties, "startedAt"),
+    "startedAt must be optional (an older server does not emit it)",
   );
   const row = mod.toDesktopRow({
     sessionID: "ses_DESKTOP",
@@ -4232,6 +4422,130 @@ check("T63 familyDepth: root 0, child 1, grandchild 2, cycle-safe", () => {
   );
 });
 
+// T64 - family sort modes: tree keeps the server order (parents first), size
+// falls back to splitFamily's heaviest-first, start sorts by first launch
+// (oldest first), recent by last reply (newest first). Unknown timestamps go
+// last in both time modes and the input array is never mutated.
+check("T64 sortFamilyRows: start/recent order, unknown last, input untouched", () => {
+  const rows = [
+    { sessionID: "ses_T64A", ctx: 10, startedAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:05:00.000Z" },
+    { sessionID: "ses_T64B", ctx: 900, startedAt: "2026-12-01T09:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z" },
+    { sessionID: "ses_T64C", ctx: 50, startedAt: "", updatedAt: "" },
+  ];
+  const ids = (list) => list.map((r) => r.sessionID);
+  assert(
+    ids(formatMod.sortFamilyRows(rows, "tree")).join(",") === "ses_T64A,ses_T64B,ses_T64C",
+    "tree keeps the server order",
+  );
+  assert(
+    ids(formatMod.sortFamilyRows(rows, "start")).join(",") === "ses_T64B,ses_T64A,ses_T64C",
+    "start sorts oldest first and pushes the unknown last",
+  );
+  assert(
+    ids(formatMod.sortFamilyRows(rows, "recent")).join(",") === "ses_T64B,ses_T64A,ses_T64C",
+    "recent sorts newest first and pushes the unknown last",
+  );
+  assert(
+    ids(formatMod.sortFamilyRows(rows, "size")).join(",") === "ses_T64A,ses_T64B,ses_T64C",
+    "size is not re-sorted here (splitFamily owns it)",
+  );
+  assert(rows[0].sessionID === "ses_T64A", "the input array is not mutated");
+  assert(formatMod.sortFamilyRows(null, "start").length === 0, "a non-array is safe");
+  const both = [
+    { sessionID: "ses_X", startedAt: "not a date", updatedAt: "not a date" },
+    { sessionID: "ses_Y", startedAt: "2026-12-01T09:00:00.000Z", updatedAt: "2026-12-01T09:00:00.000Z" },
+  ];
+  assert(
+    ids(formatMod.sortFamilyRows(both, "start"))[0] === "ses_Y",
+    "an unparsable timestamp counts as unknown",
+  );
+});
+
+// T65 - the two sort keys survive the shared state file: startedAt is the
+// EARLIEST host creation time, firstSeenAt is stamped once and never rewritten,
+// and neither is clobbered by a write made from an instance without the cache.
+// The report cascade is cache -> entry.startedAt -> entry.firstSeenAt.
+await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no null clobber", async () => {
+  const cacheT65 = await import(pathToFileURL(join(repoRoot, "lib", "cache.js")).href);
+  const id = "ses_T65";
+  cacheT65.clearSessionTracking(id);
+  cacheT65.setSessionStarted(id, "2026-12-01T10:00:00.000Z");
+  cacheT65.setSessionStarted(id, "2026-12-01T11:00:00.000Z");
+  assert(
+    cacheT65.sessionStartedAt(id) === "2026-12-01T10:00:00.000Z",
+    "the earliest start wins",
+  );
+  mod.writeStateFile(id, "model-alpha", "test-provider", 1000, 1100, 0);
+  const first = read()[id];
+  assert(first.startedAt === "2026-12-01T10:00:00.000Z", `persisted startedAt, got ${first.startedAt}`);
+  assert(typeof first.firstSeenAt === "string" && first.firstSeenAt !== "", "firstSeenAt stamped");
+  const seen = first.firstSeenAt;
+
+  // Simulate another plugin instance: no in-memory cache for this session.
+  cacheT65.clearSessionTracking(id);
+  assert(cacheT65.sessionStartedAt(id) == null, "clearSessionTracking drops the start cache");
+  mod.writeStateFile(id, "model-alpha", "test-provider", 1200, 1300, 0);
+  const second = read()[id];
+  assert(second.firstSeenAt === seen, "firstSeenAt is never rewritten");
+  assert(
+    second.startedAt === "2026-12-01T10:00:00.000Z",
+    "a write without the cache keeps the persisted startedAt",
+  );
+
+  // A raw entry (another instance / an older build) keeps its startedAt even
+  // when this instance has no cache value at all.
+  const snap = read();
+  snap.ses_T65B = {
+    ...snap.ses_T65,
+    sessionID: "ses_T65B",
+    startedAt: "2026-11-30T09:00:00.000Z",
+    firstSeenAt: "2026-11-30T09:00:05.000Z",
+    ctx: 500,
+    input: 480,
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(snap), "utf8");
+  mod.writeStateFile("ses_T65B", "model-alpha", "test-provider", 520, 540, 0);
+  const raw = read().ses_T65B;
+  assert(raw.startedAt === "2026-11-30T09:00:00.000Z", "raw startedAt is not clobbered");
+  assert(raw.firstSeenAt === "2026-11-30T09:00:05.000Z", "raw firstSeenAt is not clobbered");
+
+  // Report cascade: cache first, then the persisted keys.
+  cacheT65.setSessionStarted("ses_T65B", "2026-11-29T08:00:00.000Z");
+  const withCache = await mod.collectSessionReport(mockCtx, "ses_T65B", read(), 0);
+  assert(
+    withCache.startedAt === "2026-11-29T08:00:00.000Z",
+    `cache wins in the report, got ${withCache.startedAt}`,
+  );
+  cacheT65.clearSessionTracking("ses_T65B");
+  const fromEntry = await mod.collectSessionReport(mockCtx, "ses_T65B", read(), 0);
+  assert(
+    fromEntry.startedAt === "2026-11-30T09:00:00.000Z",
+    `entry.startedAt is the fallback, got ${fromEntry.startedAt}`,
+  );
+  const snap2 = read();
+  delete snap2.ses_T65B.startedAt;
+  writeFileSync(HARNESS_STATE, JSON.stringify(snap2), "utf8");
+  const fromFirstSeen = await mod.collectSessionReport(mockCtx, "ses_T65B", read(), 0);
+  assert(
+    fromFirstSeen.startedAt === "2026-11-30T09:00:05.000Z",
+    `firstSeenAt is the last fallback, got ${fromFirstSeen.startedAt}`,
+  );
+
+  // The cap is part of the fix: without pruneMap() in setSessionStarted the map
+  // grows with every enriched session. Fill past the cap and assert it holds.
+  cacheT65.clearSessionTracking(id);
+  cacheT65.clearSessionTracking("ses_T65B");
+  cacheT65.sessionStartedCache.clear();
+  for (let i = 0; i < cacheT65.MAX_TRACKED_SESSIONS + 40; i++) {
+    cacheT65.setSessionStarted(`ses_T65CAP${i}`, "2026-12-01T00:00:00.000Z");
+  }
+  assert(
+    cacheT65.sessionStartedCache.size === cacheT65.MAX_TRACKED_SESSIONS,
+    `startedAt cache must stay capped, got ${cacheT65.sessionStartedCache.size}`,
+  );
+  cacheT65.sessionStartedCache.clear();
+});
+
 // ---------------------------------------------------------------------------
 // T46 - state.json retention (B2). The old blind `sort(updatedAt).slice(256)`
 // cut SINGLE rows, and a missing intermediate row hides its whole subtree from
@@ -4906,8 +5220,8 @@ check("T63 familyDepth: root 0, child 1, grandchild 2, cycle-safe", () => {
       .filter(([, value]) => value instanceof Map)
       .map(([name]) => name);
     assert(
-      exportedMaps.length === 21,
-      `capped map count ${exportedMaps.length}, expected 21: ${exportedMaps.join(",")}`,
+      exportedMaps.length === 22,
+      `capped map count ${exportedMaps.length}, expected 22: ${exportedMaps.join(",")}`,
     );
     const plain = exportedMaps.filter((name) => !(cacheMod[name] instanceof cacheMod.RecencyMap));
     assert(plain.length === 0, `not recency-ordered: ${plain.join(",")}`);
@@ -5031,7 +5345,7 @@ check("T63 familyDepth: root 0, child 1, grandchild 2, cycle-safe", () => {
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T63, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T69, T57l)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -5218,26 +5532,52 @@ console.log("\n(g) Desktop GUI bundle...");
     // the split (shown + one hidden tail) instead of every child. If this
     // drifts back to a plain `children()` list, the panel fills several screens
     // again while the unit tests (T45) keep passing on the helper alone.
-    if (!panelSrc.includes("splitFamily(rows(), limit)")) {
-      fatal("the subagent list no longer goes through splitFamily(rows(), cap) - the row cap was dropped");
+    if (!panelSrc.includes("splitFamily(visible, limit)")) {
+      fatal("the subagent list no longer goes through splitFamily(visible, limit) - the row cap was dropped");
     }
     if (
-      !panelSrc.includes(
-        "const limit = expanded() ? Number.MAX_SAFE_INTEGER : maxRows()",
-      )
+      !panelSrc.includes("Number.MAX_SAFE_INTEGER") ||
+      !panelSrc.includes("maxRows() + extraPages() * pageSize()") ||
+      !panelSrc.includes("Math.max(1, maxRows())")
     ) {
-      fatal("the list limit no longer honours Show all / the env cap - both modes must share it");
+      fatal("the list limit no longer honours Show all / pagination / the env cap - both modes must share it");
+    }
+    // 2.0.4: collapse filters BEFORE the split/sort. The panel must run the
+    // family through familyVisibility() so hidden branches disappear in every
+    // sort mode while the toggled row and the root stay visible.
+    if (
+      !panelSrc.includes("familyVisibility(rows(), collapsed())") ||
+      !panelSrc.includes("visibility().visible")
+    ) {
+      fatal("gui/panel.tsx must filter collapsed branches via familyVisibility(rows(), collapsed()) before sorting");
     }
     if (!panelSrc.includes("<For each={list().shown}>")) {
       fatal("the Desktop list must render the SHOWN split rows, not every child");
     }
     // Subagents of subagents must be readable as a tree: the depth helper, the
-    // per-row indent and the tree/by-size toggle are all required.
-    if (!panelSrc.includes("familyDepth(") || !panelSrc.includes('"padding-left"')) {
-      fatal("gui/panel.tsx lost the tree indentation (familyDepth/padding-left) - descendants are flat again");
+    // per-row indent and the tree/by-size toggle are all required. The depth
+    // input is pinned too: it must be the FULL rows array, never the rendered
+    // (sorted, capped) list, or indentation silently follows the sort order.
+    if (!panelSrc.includes("familyDepth(rows(),") || !panelSrc.includes('"padding-left"')) {
+      fatal("gui/panel.tsx must compute depth from the full rows() array (familyDepth(rows(), ...)), not the sorted list");
     }
-    if (!panelSrc.includes("setTree(") || !panelSrc.includes("<For each={list().shown}>")) {
-      fatal("gui/panel.tsx lost the tree/by-size toggle - the list is stuck in one order");
+    if (
+      !panelSrc.includes("setSortMode(") ||
+      !panelSrc.includes("sortFamilyRows(") ||
+      !panelSrc.includes("sortLabel(")
+    ) {
+      fatal("gui/panel.tsx lost the sort control (tree/size/start/recent) - the list is stuck in one order");
+    }
+    if (!panelSrc.includes("sortFamilyRows(visible.slice(1), mode)")) {
+      fatal("gui/panel.tsx must sort a COPY of the visible child rows (visible.slice(1)) - the poll data must not be reordered");
+    }
+    // The time sorts need both keys on the row and the visible labels, or a
+    // "by start" list would silently fall back to the server order.
+    if (
+      !panelSrc.includes("start {timeOnly(") ||
+      !panelSrc.includes("last {timeOnly(")
+    ) {
+      fatal("gui/panel.tsx no longer shows the start/last-reply times - the time sorts are invisible");
     }
     // Hidden rows must be reachable: an expand control flips `expanded`, which
     // lifts the cap. A static "+N more" was the original dead end.

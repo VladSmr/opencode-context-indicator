@@ -237,7 +237,11 @@ actually re-renders.
 A Desktop window has no filesystem access, so the server part registers an
 **RPC contract** (`lib/rpc.js`, id `context-indicator`, method `family`) that
 answers with the root session plus every descendant; the GUI calls it through
-`ctx.client.rpc()` and the contract is published as the `./rpc` export.
+`ctx.client.rpc()` and the contract is published as the `./rpc` export. Only the
+row KEYS are pinned (a literal list, enforced by gate T30); the output schemas
+set `additionalProperties: true` so a newer server adding a field cannot make an
+older window fail validation, and a freshly added key stays optional on the wire
+(`startedAt` today) so a new window keeps working against an older server.
 
 The panel **polls** every 1.5 s (the pill every 5 s) instead of subscribing to
 events: the contract stays one method, a poll costs no provider call (the server
@@ -248,16 +252,32 @@ the desktop app's background server restarts.
 
 The result carries `rows` plus `maxRows` — the effective visible-row cap (the
 env override is read server-side, where `process.env` exists; the window has no
-`process`). The window splits `rows` with that cap and offers **Show all**
-(an explicit huge limit) / **Collapse**, so hidden rows are reachable instead of
-a dead `+N more` line. Every row already carries the eight categories, so the
-panel renders a compact per-subagent category line and a summed `Family cats`
-line (descendants only, matching `/cx`) without touching the wire; clicking a row calls
+`process`). The window splits `rows` with that cap and offers **Show N more**
+(adds one cap-sized page per click), **Show all** (an explicit huge limit) and
+**Collapse** (back to one page), so hidden rows are reachable instead of a dead
+`+N more` line. Every row already carries the eight categories, so the panel
+renders a compact per-subagent category line and a summed `Family cats` line
+(descendants only, matching `/cx`) without touching the wire; clicking a row calls
 `ctx.tabs.open({ server, id }, { focus: true })` to show that session. The panel
 also indents each row by `familyDepth()` (root 0, direct child 1, grandchild 2)
-so the flat descendant list reads as a tree, with a tree/by-size toggle. The TUI
-panel reads the env directly and prints `[s: all sessions]` next to its tail
-(the `s` picker is uncapped).
+so the flat descendant list reads as a tree, and the sort control cycles
+`tree / by size / by start / by last reply` via `sortFamilyRows()` (unknown
+`startedAt`/`updatedAt` sort last; the input array is not mutated).
+
+Each row that owns descendants gets a caret (**▾ / ▸**) that collapses its
+branch: `familyVisibility()` removes the hidden descendants BEFORE the split and
+the sort, so a collapsed branch disappears in every sort mode while the toggled
+row and the root stay visible (the check runs over the full `rows()` array, never
+the rendered page). A row whose subtree holds more than one session also shows
+`family <ctx> · N sessions` — the summed `ctx` of that session and everything
+below it (`subtreeTotals()`), self-inclusive and cycle-safe, since each subagent
+has its own window. Rows keep a stable identity across the 1.5 s poll
+(`reconcileRows()` reuses the previous object when every field is equal, and the
+previous array when nothing changed), so a 100+ row family is not torn down and
+rebuilt on every poll.
+
+The TUI panel reads the env directly and prints `[s: all sessions]` next to its
+tail (the `s` picker is uncapped).
 
 ## `state.json` fields
 
@@ -270,7 +290,11 @@ reserved for compaction), `limit` (context window), `reasoning`,
 wins, a fallback never overwrites it), `toolOutByTool` (per-tool repeated-output
 estimate), `reclaim` (duplicate tool output, bounded), `cacheRead`/`cacheWrite`
 (provider-reported prompt-cache tokens), `compactedAt`/`compactStale`, `previous`
-(previous distinct measurement for `/context-diff`), `preCompaction` and `updatedAt`.
+(previous distinct measurement for `/context-diff`), `preCompaction`, `updatedAt`,
+`startedAt` (host session creation when a live `session.get` saw it; never moved
+once set) and `firstSeenAt` (the first write this plugin made for the session -
+the durable fallback for `startedAt`). Neither sort key is clobbered with null by
+a later write.
 
 ### `preCompaction` field (B9)
 
@@ -317,7 +341,10 @@ same rule categories follow).
   path itself borrowed the numbers from the session's existing state entry;
   the trailing event can borrow the same way. `ctx` and `denom` always come
   from that one entry (never the current window), and nothing is zeroed or
-  invented.
+  invented. The borrowed `ctx` is the entry's last measured context, so its
+  denominator is the entry's OWN `usable` (the window when that context was
+  measured). A leftover `preCompaction.denom` from an earlier compaction is a
+  different window and only a last resort when `usable` is unknown.
 
 Capture is guarded by the "nothing measured -> no field" house rule: a genuine
 no-op compaction on a session that has never been measured writes nothing
