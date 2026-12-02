@@ -5423,6 +5423,17 @@ if (nonEnglishHits.length) {
 }
 pass(`no non-ASCII letters in ${scanFiles.length} scanned files`);
 
+// The lockfile is NOT one of the text-scanned files above: its integrity
+// hashes are base64 and would false-positive the corporate regex. But it must
+// be valid JSON, or `npm ci` in CI fails with EUSAGE ("no package-lock.json or
+// lockfileVersion >= 1") - npm treats an unparseable lock as missing.
+try {
+  JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf8"));
+} catch (e) {
+  fatal(`package-lock.json is not valid JSON (npm ci will fail): ${e.message}`);
+}
+pass("package-lock.json is valid JSON");
+
 // ---------------------------------------------------------------------------
 // (g) Desktop GUI bundle (./gui-experimental)
 //
