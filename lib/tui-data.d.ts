@@ -64,6 +64,21 @@ export interface StateEntry {
     cacheWrite?: number | null
     /** Usable window AT CAPTURE TIME (percentage denominator); null/absent on legacy entries. */
     denom?: number | null
+    /**
+     * B12: the pre-compaction category split (tokens). Absent on entries written
+     * before 2.0.5 / on a fallback with no breakdown. Estimates, like every
+     * category here; /cx labels the line "(est)".
+     */
+    categories?: {
+      user?: number
+      assistant?: number
+      reasoning?: number
+      toolArgs?: number
+      toolOut?: number
+      system?: number | null
+      toolSchemas?: number | null
+      other?: number
+    } | null
     capturedAt: string
     /** "compaction-hook" | "event-snapshot" | "persisted-borrow" */
     source: string

@@ -413,6 +413,31 @@ async function desktopSnapshot() {
   return second;
 }
 
+// B18: when the Desktop PID set changes, a bare before/after diff cannot tell a
+// self-update / restart from an external kill. This richer probe adds each
+// process's uptime and file version so the operator can decide at a glance: a
+// brand-new PID with a few seconds of uptime and a bumped version is an update;
+// a PID that vanished while another kept the same uptime is something else.
+// Best-effort on purpose - a missing ExecutablePath (permissions) or a vanished
+// process yields an empty version / -1 uptime, never an error.
+function desktopProcessDetailsOnce(timeoutMs) {
+  const psCmd = 'Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq \'OpenCode.exe\') -or ($_.Name -eq \'opencode-cli.exe\' -and $_.CommandLine -like \'*serve --service*\') } | Sort-Object ProcessId | ForEach-Object { $up = -1; try { $up = [int]((Get-Date) - $_.CreationDate).TotalSeconds } catch {} ; $ver = ""; try { if ($_.ExecutablePath) { $ver = (Get-Item -LiteralPath $_.ExecutablePath).VersionInfo.ProductVersion } } catch {} ; "$($_.ProcessId) $($_.Name) uptime=${up}s version=$ver" }';
+  try {
+    const r = spawnSync(
+      "powershell",
+      ["-NoLogo", "-NoProfile", "-Command", psCmd],
+      { encoding: "utf8", timeout: timeoutMs },
+    );
+    if (r.error || r.status !== 0) return null;
+    return (r.stdout || "").trim();
+  } catch { return null; }
+}
+
+async function desktopProcessDetails() {
+  if (process.platform !== "win32") return null;
+  return desktopProcessDetailsOnce(DESKTOP_PROBE_TIMEOUT_MS);
+}
+
 // Lingering-instance cleanup: the --standalone opencode-cli can survive the
 // conpty killTree (a survivor also holds the inherited stdout pipe, which
 // hangs pipelines after the node process is long gone). Snapshot the existing
@@ -886,6 +911,9 @@ async function main() {
   }
 
   const desktopBefore = quickMode ? "" : await desktopSnapshot();
+  // Captured BEFORE the run, while those processes are still alive, so the
+  // version/uptime snapshot can be printed against the after-run one on a change.
+  const desktopDetailBefore = quickMode ? null : await desktopProcessDetails();
 
   const a = await checkA();
   if (!a) { console.error("\n[e2e FAILED] Check A"); finish(1); return; }
@@ -914,6 +942,21 @@ async function main() {
       console.log(`[desktop] before: ${show(desktopBefore)}`);
       console.log(`[desktop] after:  ${show(desktopAfter)}`);
       if (!unchanged) {
+        // B18: version/uptime on both sides to distinguish a self-update or a
+        // restart (a new PID with low uptime, a bumped version) from an external
+        // kill (a PID simply gone). Best-effort: a null side is logged as such.
+        const desktopDetailAfter = await desktopProcessDetails();
+        // "" (probe ran, found no Desktop process) and null (probe timed out)
+        // mean different things: an empty after-snapshot is the signature of an
+        // external kill, so they must not collapse into one message.
+        const showDetail = (d) =>
+          d === ""
+            ? "(no Desktop process found)"
+            : d
+              ? d.split("\n").join(" | ")
+              : "(details unavailable)";
+        console.log(`[desktop] before detail: ${showDetail(desktopDetailBefore)}`);
+        console.log(`[desktop] after detail:  ${showDetail(desktopDetailAfter)}`);
         console.error(
           "\n[e2e FAILED] the live OpenCode Desktop PID set changed during the run" +
             " - verify no manual restart/update happened and re-run",

@@ -12,7 +12,7 @@
 // itself after the desktop app's background server restarts (ctx.client is read
 // on every call for exactly that reason).
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
@@ -479,53 +479,65 @@ export function ContextPanel(props: { session: MountedSession }) {
   // `expanded` is per-session and resets on switch.
   const [sortMode, setSortMode] = createSignal<SortMode>("tree")
 
-  createEffect(() => {
-    const sessionID = props.session.id
-    // One request at a time: the poll period (1.5 s) is shorter than the
-    // server's collect budget, so overlapping calls could resolve out of order.
-    let pending = false
-    let disposed = false
-    setLoaded(false)
-    // Never show another session's numbers while this one loads.
-    setRows([])
-    setError("")
-    setExpanded(false)
-    setExtraPages(0)
-    setCollapsed(new Set<string>())
-    setMaxRows(maxFamilyRows())
-
-    const load = async () => {
-      if (disposed || pending) return
-      pending = true
-      try {
-        const result = (await ctx.client
-          .rpc(DesktopContextRpc)
-          .family({ sessionID })) as DesktopFamilyResult | undefined
-        if (disposed) return
-        const incoming = Array.isArray(result?.rows) ? result.rows : []
-        setRows(reconcileRows(rows(), incoming))
-        if (typeof result?.maxRows === "number" && result.maxRows >= 0) {
-          setMaxRows(Math.floor(result.maxRows))
-        }
+  // Keyed on the stable session key, not on the MountedSession object: the host
+  // replaces that object (same `key`/`id`) when the session is routed, moved or
+  // its shell tab becomes known. Re-running this effect on such a replacement
+  // tore down the poll and reset collapse/pagination/rows, so a click could
+  // appear to do nothing. `on` makes the effect depend on the key alone; reads
+  // of `props.session` inside the callback are untracked.
+  createEffect(
+    on(
+      () => props.session.key,
+      () => {
+        const sessionID = props.session.id
+        // One request at a time: the poll period (1.5 s) is shorter than the
+        // server's collect budget, so overlapping calls could resolve out of
+        // order.
+        let pending = false
+        let disposed = false
+        setLoaded(false)
+        // Never show another session's numbers while this one loads.
+        setRows([])
         setError("")
-      } catch (err) {
-        // A missing server part, an older plugin build or a restarting server
-        // all land here: keep the last rows, show the reason above them.
-        if (disposed) return
-        setError(err instanceof Error ? err.message : String(err))
-      } finally {
-        pending = false
-        if (!disposed) setLoaded(true)
-      }
-    }
+        setExpanded(false)
+        setExtraPages(0)
+        setCollapsed(new Set<string>())
+        setMaxRows(maxFamilyRows())
 
-    void load()
-    const timer = setInterval(() => void load(), POLL_MS)
-    onCleanup(() => {
-      disposed = true
-      clearInterval(timer)
-    })
-  })
+        const load = async () => {
+          if (disposed || pending) return
+          pending = true
+          try {
+            const result = (await ctx.client
+              .rpc(DesktopContextRpc)
+              .family({ sessionID })) as DesktopFamilyResult | undefined
+            if (disposed) return
+            const incoming = Array.isArray(result?.rows) ? result.rows : []
+            setRows(reconcileRows(rows(), incoming))
+            if (typeof result?.maxRows === "number" && result.maxRows >= 0) {
+              setMaxRows(Math.floor(result.maxRows))
+            }
+            setError("")
+          } catch (err) {
+            // A missing server part, an older plugin build or a restarting
+            // server all land here: keep the last rows, show the reason above.
+            if (disposed) return
+            setError(err instanceof Error ? err.message : String(err))
+          } finally {
+            pending = false
+            if (!disposed) setLoaded(true)
+          }
+        }
+
+        void load()
+        const timer = setInterval(() => void load(), POLL_MS)
+        onCleanup(() => {
+          disposed = true
+          clearInterval(timer)
+        })
+      },
+    ),
+  )
 
   const root = () => rows()[0]
   // Collapse hides a branch's descendants in EVERY sort mode: filter first,
@@ -580,18 +592,49 @@ export function ContextPanel(props: { session: MountedSession }) {
   const childCountOf = (sessionID: string) => childMap().get(sessionID)?.length || 0
   const isCollapsed = (sessionID: string) => collapsed().has(sessionID)
   const toggleCollapsed = (sessionID: string) => {
+    const wasCollapsed = collapsed().has(sessionID)
     const next = new Set(collapsed())
-    if (next.has(sessionID)) next.delete(sessionID)
+    if (wasCollapsed) next.delete(sessionID)
     else next.add(sessionID)
     setCollapsed(next)
+    // Expanding a branch whose children sit past the visible page would change
+    // no row (the original "nothing happens" report): grow the page once so the
+    // rows the caret promises are actually shown. DFS keeps ordinary branches
+    // adjacent, so this only fires at the page boundary.
+    if (wasCollapsed) {
+      const shownIDs = new Set(list().shown.map((r) => r.sessionID))
+      const kids = childMap().get(sessionID) || []
+      if (kids.length > 0 && !kids.some((kid) => shownIDs.has(kid))) {
+        setExtraPages((pages) => pages + 1)
+      }
+    }
+  }
+  // The heading's caret owns every branch, so "expand every subagent" clears the
+  // whole collapsed set (leaving a nested branch collapsed would contradict the
+  // label) and "collapse every subagent" is a fresh set holding only the root.
+  const toggleRoot = () => {
+    const rootID = root()?.sessionID
+    if (!rootID) return
+    setCollapsed(
+      collapsed().has(rootID) ? new Set<string>() : new Set<string>([rootID]),
+    )
   }
   const subtrees = createMemo(() => subtreeTotals(rows()))
   const subtreeOf = (sessionID: string) => subtrees().get(sessionID)
 
   // Depth per session, computed once per poll (the tree view reads it per row).
+  // Prefer the server's resolved depth (it counts phantom intermediate hops the
+  // client cannot see: those nodes are absent from rows()); fall back to a walk
+  // over the wire rows when talking to an older server that does not emit it.
   const depths = createMemo(() => {
     const map = new Map<string, number>()
-    for (const row of rows()) map.set(row.sessionID, familyDepth(rows(), row.sessionID))
+    for (const row of rows()) {
+      const d =
+        typeof row.depth === "number" && row.depth >= 0
+          ? row.depth
+          : familyDepth(rows(), row.sessionID)
+      map.set(row.sessionID, d)
+    }
     return map
   })
   const depthOf = (sessionID: string) => depths().get(sessionID) || 0
@@ -752,7 +795,35 @@ export function ContextPanel(props: { session: MountedSession }) {
                     <span style={styles.share}>{rows().length} sessions</span>
                   </div>
                   <div style={styles.titleRow}>
-                    <span style={styles.title}>Subagents ({childCount()})</span>
+                    <span style={styles.title}>
+                      {/* The root owns every direct child, so it needs its own
+                          toggle: without it the largest branch (all subagents)
+                          could not be collapsed, only paged. */}
+                      <Show when={root()?.sessionID}>
+                        {(rootID) => (
+                          <span
+                            style={styles.caret}
+                            role="button"
+                            tabindex={0}
+                            title={
+                              isCollapsed(rootID())
+                                ? "Expand every subagent"
+                                : "Collapse every subagent"
+                            }
+                            on:click={() => toggleRoot()}
+                            on:keydown={(event: KeyboardEvent) => {
+                              if (event.key !== "Enter" && event.key !== " ")
+                                return
+                              event.preventDefault()
+                              toggleRoot()
+                            }}
+                          >
+                            {isCollapsed(rootID()) ? "▸" : "▾"}
+                          </span>
+                        )}
+                      </Show>
+                      Subagents ({childCount()})
+                    </span>
                     <span
                       style={styles.toggle}
                       role="button"

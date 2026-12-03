@@ -135,6 +135,64 @@ function money(n: number | null): string {
   return `$${n.toFixed(2)}`
 }
 
+// B12: the pre-compaction category line for /cx. The snapshot only carries the
+// split when it was measured (a legacy entry or a fallback with no breakdown has
+// no categories), so an empty line means "nothing to show". Only measured
+// categories print, matching the sidebar / Desktop "Family cats" convention.
+// The suffix "(est)" is deliberate: the pre-compaction split is reconstructed
+// from the same char-based estimate as the live categories, but it describes a
+// past request and must not be read as a provider-exact count.
+const PRE_CAT_ORDER = [
+  ["system", "s"],
+  ["toolSchemas", "ts"],
+  ["user", "u"],
+  ["assistant", "a"],
+  ["reasoning", "r"],
+  ["toolArgs", "t"],
+  ["toolOut", "to"],
+  ["other", "o"],
+] as const
+
+// The panel stays readable down to ~57 columns (the width budget in
+// tui-data.js), so the line shows the TOP categories by size instead of all
+// eight: items are appended largest-first (ties keep PRE_CAT_ORDER order) while
+// the line fits the budget, and a "+K" tail says how many smaller categories
+// were elided - the elided tail is exactly what mattered least after a
+// compaction. Pure string math, so a unit check can pin the width.
+const PRE_CAT_LINE_BUDGET = 56
+
+function preCatsLine(pre: StateEntry["preCompaction"]): string {
+  const cats = pre && typeof pre === "object" ? pre.categories : null
+  if (!cats || typeof cats !== "object") return ""
+  const src = cats as Record<string, unknown>
+  const items = PRE_CAT_ORDER.map(([key, label], i) => ({
+    label,
+    v: num(src[key]),
+    i,
+  }))
+    .filter((it) => it.v > 0)
+    .sort((a, b) => b.v - a.v || a.i - b.i)
+  if (items.length === 0) return ""
+  // No leading indent: the line reads as a continuation of the
+  // "before compaction: X (Y%)" line rendered right above it.
+  const head = "before compaction cats: "
+  let out = `${items[0].label} ${fmt(items[0].v)}`
+  let shown = 1
+  while (shown < items.length) {
+    const piece = ` \u00b7 ${items[shown].label} ${fmt(items[shown].v)}`
+    // Check against the BREAK-case tail ("this piece not added", so the printed
+    // tail is `+${items.length - shown}`): the only case where the printed tail
+    // is wider than the add-case one - a "+9" -> "+10" digit crossing would
+    // otherwise overflow the budget by one character.
+    const tail = ` +${items.length - shown}`
+    if ((head + out + piece + tail + " (est)").length > PRE_CAT_LINE_BUDGET) break
+    out += piece
+    shown++
+  }
+  const rest = items.length - shown
+  return head + out + (rest > 0 ? ` +${rest}` : "") + " (est)"
+}
+
 // The topmost ancestor of the panel's session: `/cx` opened from a subagent
 // session view must show the WHOLE family (rooted at the main session), not
 // just the child subtree. Walks parentID upward over the snapshot; `seen`
@@ -759,6 +817,14 @@ export function BreakdownPanel(props: {
                       ? `before compaction: ${fmt(ctx)} (${Math.round((ctx / denom) * 100)}%)`
                       : `before compaction: ${fmt(ctx)}`
                   })
+                },
+              }),
+              comp(Show, {
+                get when() {
+                  return preCatsLine(data().root?.preCompaction).length > 0
+                },
+                get children() {
+                  return mutedText(() => preCatsLine(data().root?.preCompaction))
                 },
               }),
               comp(Show, {

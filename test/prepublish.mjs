@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T69, T57l (173 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T72, T57l (176 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -2768,7 +2768,7 @@ check("T29 subagent roll-up survives a child idle, swept by the parent idle", ()
 // to the schema or only to the builder would silently arrive as undefined in
 // the panel.
 const DESKTOP_ROW_KEYS_EXPECTED = [
-  "agent", "assistant", "ctx", "input", "modelID", "other", "parentID",
+  "agent", "assistant", "ctx", "depth", "input", "modelID", "other", "parentID",
   "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
   "sessionID", "source", "startedAt", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
   "updatedAt", "usable", "user",
@@ -2788,13 +2788,18 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
   );
   assert(
     schema.required.slice().sort().join(",") ===
-      schemaKeys.filter((key) => key !== "startedAt").join(","),
-    "every row property except startedAt must be required",
+      schemaKeys.filter((key) => key !== "startedAt" && key !== "depth").join(","),
+    "every row property except startedAt/depth must be required",
   );
   assert(
     !schema.required.includes("startedAt") &&
       Object.prototype.hasOwnProperty.call(schema.properties, "startedAt"),
     "startedAt must be optional (an older server does not emit it)",
+  );
+  assert(
+    !schema.required.includes("depth") &&
+      Object.prototype.hasOwnProperty.call(schema.properties, "depth"),
+    "depth must be optional (an older server does not emit it)",
   );
   const row = mod.toDesktopRow({
     sessionID: "ses_DESKTOP",
@@ -2816,6 +2821,7 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
     `builder/schema key mismatch: ${Object.keys(row).sort().join(",")}`,
   );
   assert(row.parentID === "" && row.agent === "", "absent ids flatten to empty strings");
+  assert(row.depth === 0, "absent depth flattens to 0");
   assert(row.usable === 0 && row.reserve === 0, "unknown windows flatten to 0");
   assert(row.assistant === 0 && row.other === 0, "absent categories flatten to 0");
   assert(row.updatedAt === "" && row.stale === false, "absent time / stale flag flatten");
@@ -4406,6 +4412,17 @@ check("T63 familyDepth: root 0, child 1, grandchild 2, cycle-safe", () => {
     "an orphan still counts its one known edge",
   );
   assert(formatMod.familyDepth(fam, "ses_T63UNKNOWN") === 0, "an unknown id answers 0");
+  // Old-server fallback (no wire depth): a grandchild behind a phantom
+  // intermediate under-counts by the phantom hop - the documented transient
+  // cosmetic of a mixed-version install (see the familyDepth contract comment).
+  const withPhantom = [
+    { sessionID: "ses_T63ROOT", parentID: null },
+    { sessionID: "ses_T63G", parentID: "ses_T63PHANTOM" },
+  ];
+  assert(
+    formatMod.familyDepth(withPhantom, "ses_T63G") === 1,
+    "the fallback counts only edges present in rows (the phantom hop is not guessed)",
+  );
   // A cycle must not hang or recurse forever: A -> B -> A.
   const cyc = [
     { sessionID: "ses_T63X" },
@@ -4422,10 +4439,11 @@ check("T63 familyDepth: root 0, child 1, grandchild 2, cycle-safe", () => {
   );
 });
 
-// T64 - family sort modes: tree keeps the server order (parents first), size
-// falls back to splitFamily's heaviest-first, start sorts by first launch
-// (oldest first), recent by last reply (newest first). Unknown timestamps go
-// last in both time modes and the input array is never mutated.
+// T64 - family sort modes: tree keeps the input order when no row carries a
+// parentID (a flat set has no nesting to apply), size falls back to
+// splitFamily's heaviest-first, start sorts by first launch (oldest first),
+// recent by last reply (newest first). Unknown timestamps go last in both time
+// modes and the input array is never mutated.
 check("T64 sortFamilyRows: start/recent order, unknown last, input untouched", () => {
   const rows = [
     { sessionID: "ses_T64A", ctx: 10, startedAt: "2026-12-01T10:00:00.000Z", updatedAt: "2026-12-01T10:05:00.000Z" },
@@ -4435,7 +4453,7 @@ check("T64 sortFamilyRows: start/recent order, unknown last, input untouched", (
   const ids = (list) => list.map((r) => r.sessionID);
   assert(
     ids(formatMod.sortFamilyRows(rows, "tree")).join(",") === "ses_T64A,ses_T64B,ses_T64C",
-    "tree keeps the server order",
+    "a flat set with no parentID keeps the input order",
   );
   assert(
     ids(formatMod.sortFamilyRows(rows, "start")).join(",") === "ses_T64B,ses_T64A,ses_T64C",
@@ -4458,6 +4476,284 @@ check("T64 sortFamilyRows: start/recent order, unknown last, input untouched", (
   assert(
     ids(formatMod.sortFamilyRows(both, "start"))[0] === "ses_Y",
     "an unparsable timestamp counts as unknown",
+  );
+});
+
+// T70 - tree mode nests each row directly under its parent (depth-first), so a
+// collapsed branch hides the rows rendered right below it. The server's BFS
+// order interleaved levels, which left visible carets whose children sat past
+// the display cap: expanding them changed nothing. Sibling order stays the input
+// order, the root's children (parent not in the slice) are top-level, and a
+// parentID cycle never drops a row.
+check("T70 sortFamilyRows(tree): depth-first nesting, cycle-safe, input untouched", () => {
+  const ids = (list) => list.map((r) => r.sessionID).join(",");
+  const nested = [
+    { sessionID: "ses_P1", parentID: "ses_root" },
+    { sessionID: "ses_P2", parentID: "ses_root" },
+    { sessionID: "ses_C1", parentID: "ses_P1" },
+    { sessionID: "ses_G1", parentID: "ses_C1" },
+    { sessionID: "ses_C2", parentID: "ses_P2" },
+  ];
+  assert(
+    ids(formatMod.sortFamilyRows(nested, "tree")) ===
+      "ses_P1,ses_C1,ses_G1,ses_P2,ses_C2",
+    "tree follows each parent with its whole subtree, siblings in input order",
+  );
+  assert(nested[0].sessionID === "ses_P1" && nested.length === 5, "input not mutated / no rows lost");
+  // A row with no sessionID (the wire can flatten a bad report to "") must be
+  // emitted once, not appended a second time by the cycle sweep.
+  const noID = [{ agent: "no-id", ctx: 1 }, ...nested];
+  const noIDOrder = formatMod.sortFamilyRows(noID, "tree");
+  assert(
+    noIDOrder.length === 6 && noIDOrder.filter((r) => r.agent === "no-id").length === 1,
+    `an id-less row is emitted exactly once, got ${noIDOrder.length}`,
+  );
+  // A self-parent and a two-node cycle must all survive, appended after the top.
+  const cyclic = [
+    { sessionID: "ses_T", parentID: "ses_root" },
+    { sessionID: "ses_X", parentID: "ses_Y" },
+    { sessionID: "ses_Y", parentID: "ses_X" },
+    { sessionID: "ses_S", parentID: "ses_S" },
+  ];
+  const cyc = formatMod.sortFamilyRows(cyclic, "tree");
+  assert(cyc.length === 4, `a parentID cycle must keep every row, got ${cyc.length}`);
+  assert(cyc[0].sessionID === "ses_T", "a real top-level row leads the tree");
+  // Depth of a nested row still reads from the full row set (the panel indents
+  // with it), and the collapsed parent hides exactly its subtree.
+  const full = [{ sessionID: "ses_root", parentID: null }, ...nested];
+  assert(formatMod.familyDepth(full, "ses_G1") === 3, "grandchild depth is 3");
+  const vis = formatMod.familyVisibility(full, new Set(["ses_P1"]));
+  assert(
+    ids(vis.visible) === "ses_root,ses_P1,ses_P2,ses_C2" && vis.hidden === 2,
+    `collapsing P1 hides C1 and G1; got ${ids(vis.visible)}`,
+  );
+});
+
+// T71 - phantom-collapse: the family walk descends THROUGH a phantom (an
+// intermediate session with no measurement), so a measured grandchild arrives
+// with parentID = the phantom that is NOT in the row set. resolveFamilyTree
+// re-parents it to its nearest measured ancestor and records the true depth, so
+// the Desktop tree draws it nested and collapsing the ancestor hides it (the
+// reported "a subagent's collapse does nothing" for nested branches).
+await b9Check("T71 resolveFamilyTree: grandchild behind a phantom is re-parented + hidden on collapse", async () => {
+  const state = {
+    ses_root: { sessionID: "ses_root", parentID: null },
+    ses_phantom: { sessionID: "ses_phantom", parentID: "ses_root" },
+    ses_grand: { sessionID: "ses_grand", parentID: "ses_phantom" },
+    ses_direct: { sessionID: "ses_direct", parentID: "ses_root" },
+  };
+  const reports = [
+    { sessionID: "ses_root", parentID: null },
+    { sessionID: "ses_grand", parentID: "ses_phantom" },
+    { sessionID: "ses_direct", parentID: "ses_root" },
+  ];
+  formatMod.resolveFamilyTree(reports, state, "ses_root");
+  const byId = new Map(reports.map((r) => [r.sessionID, r]));
+  assert(
+    byId.get("ses_root").depth === 0 && byId.get("ses_root").parentID === "",
+    "root depth 0 and no parent",
+  );
+  assert(
+    byId.get("ses_grand").parentID === "ses_root",
+    "grandchild re-parented to its nearest measured ancestor",
+  );
+  assert(
+    byId.get("ses_grand").depth === 2,
+    `phantom hop counted in the depth (got ${byId.get("ses_grand").depth})`,
+  );
+  assert(
+    byId.get("ses_direct").parentID === "ses_root" && byId.get("ses_direct").depth === 1,
+    "a direct child keeps depth 1",
+  );
+  const vis = formatMod.familyVisibility(reports, new Set(["ses_root"]));
+  assert(vis.hidden === 2, `collapsing the root hides both descendants (got ${vis.hidden})`);
+  const row = mod.toDesktopRow(byId.get("ses_grand"));
+  assert(row.depth === 2 && row.parentID === "ses_root", "toDesktopRow carries the resolved depth/parent");
+  // An unreachable orphan still lands under the root instead of floating on top.
+  const orphan = [
+    { sessionID: "ses_root", parentID: null },
+    { sessionID: "ses_orph", parentID: "ses_nowhere" },
+  ];
+  formatMod.resolveFamilyTree(
+    orphan,
+    { ses_orph: { sessionID: "ses_orph", parentID: "ses_orph" } },
+    "ses_root",
+  );
+  assert(orphan[1].parentID === "ses_root", "an unreachable orphan lands under the root");
+  // A SELF-parent (typical merged/garbage state.json) must not resolve to
+  // itself: the contract is "nearest measured ANCESTOR", and a self link would
+  // make the branch uncollapsible.
+  const selfp = [
+    { sessionID: "ses_root", parentID: null },
+    { sessionID: "ses_self", parentID: "ses_self" },
+  ];
+  formatMod.resolveFamilyTree(
+    selfp,
+    { ses_self: { sessionID: "ses_self", parentID: "ses_self" } },
+    "ses_root",
+  );
+  assert(
+    selfp[1].parentID === "ses_root" && selfp[1].depth === 1,
+    `a self-parented row lands under the root at depth 1 (got ${selfp[1].parentID}/${selfp[1].depth})`,
+  );
+  // Depth is clamped to the shared cap so indentation cannot run away on a
+  // pathological chain (the familyDepth() fallback clamps at the same value).
+  assert(formatMod.FAMILY_DEPTH_CAP === 32, "the shared depth cap is 32");
+  const chain = [{ sessionID: "ses_root", parentID: null }];
+  const chainState = { ses_root: { sessionID: "ses_root", parentID: null } };
+  let prev = "ses_root";
+  for (let i = 0; i < 40; i++) {
+    const id = `ses_c${i}`;
+    chain.push({ sessionID: id, parentID: prev });
+    chainState[id] = { sessionID: id, parentID: prev };
+    prev = id;
+  }
+  formatMod.resolveFamilyTree(chain, chainState, "ses_root");
+  const deepest = chain[chain.length - 1];
+  assert(
+    deepest.depth === formatMod.FAMILY_DEPTH_CAP,
+    `depth clamps at the cap (got ${deepest.depth})`,
+  );
+
+  // End-to-end through the wired collector (not just the pure resolver): a
+  // root -> phantom -> measured grandchild chain in the isolated state file must
+  // come back with the grandchild re-parented to the root at depth 2.
+  const t71Before = read();
+  const t71State = { ...t71Before };
+  const t71Entry = (id, parentID, ctxTokens) => ({
+    sessionID: id,
+    parentID,
+    role: parentID ? "sub" : "main",
+    agent: null,
+    model: "model-alpha",
+    providerID: "test-provider",
+    ctx: ctxTokens,
+    input: ctxTokens,
+    usable: 84000,
+    reserve: 16000,
+    categories: {
+      user: 1, assistant: 1, reasoning: 0, toolArgs: 0,
+      toolOut: 0, system: 1, toolSchemas: 1, other: 0,
+    },
+    updatedAt: new Date().toISOString(),
+  });
+  t71State.ses_PH_ROOT = t71Entry("ses_PH_ROOT", undefined, 1000);
+  // The phantom: present in the parentID chain but with no measurement, so it is
+  // never emitted as a row while the walk still descends through it.
+  t71State.ses_PH_MID = {
+    sessionID: "ses_PH_MID",
+    parentID: "ses_PH_ROOT",
+    model: "model-alpha",
+    providerID: "test-provider",
+  };
+  t71State.ses_PH_KID = t71Entry("ses_PH_KID", "ses_PH_MID", 500);
+  writeFileSync(HARNESS_STATE, JSON.stringify(t71State));
+  // collectFamilyReports is not re-exported from index.js; import the module the
+  // Desktop RPC uses directly (ESM shares the same instance as index.js).
+  const commandsMod = await import(
+    pathToFileURL(join(repoRoot, "lib", "commands.js")).href
+  );
+  const fam = await commandsMod.collectFamilyReports(mockCtx, "ses_PH_ROOT", 0);
+  writeFileSync(HARNESS_STATE, JSON.stringify(t71Before));
+  assert(fam.children.length === 1, `only the measured grandchild is emitted (got ${fam.children.length})`);
+  assert(fam.children[0].sessionID === "ses_PH_KID", "the measured grandchild is the emitted row");
+  assert(fam.children[0].parentID === "ses_PH_ROOT", "collectFamilyReports re-parents it to the measured root");
+  assert(fam.children[0].depth === 2, `collectFamilyReports records the true depth (got ${fam.children[0].depth})`);
+});
+
+// T72 - B12: the pre-compaction snapshot carries the category split (previously
+// only ctx/input were captured), and the report surfaces it for /cx.
+await b9Check("T72 preCompaction carries the category split end to end", async () => {
+  const cats = {
+    user: 120, assistant: 80, reasoning: 40, toolArgs: 10,
+    toolOut: 30, system: 50, toolSchemas: 20, other: 5,
+  };
+  mod.writeStateFile("ses_B12", "model-alpha", "test-provider", 5000, 5000, 0, {
+    preCompaction: {
+      ctx: 9000,
+      input: 8800,
+      reasoning: 40,
+      categories: cats,
+      capturedAt: new Date().toISOString(),
+      source: "compaction-hook",
+    },
+  });
+  const e = read().ses_B12;
+  assert(e.preCompaction && e.preCompaction.categories, "categories persisted in preCompaction");
+  assert(e.preCompaction.categories.user === 120, "a category value survives the write");
+  const rep = await mod.collectSessionReport(mockCtx, "ses_B12", read(), 0);
+  assert(
+    rep.preCompaction && rep.preCompaction.categories && rep.preCompaction.categories.user === 120,
+    "the report surfaces the pre-compaction categories for /cx",
+  );
+
+  // Borrow path: an instance that never measured the session (no in-memory
+  // counters) must reuse the PERSISTED entry's category split with the borrowed
+  // ctx - never mix the current payload's split (here a fat 800-char payload)
+  // with a borrowed ctx/model. That mixture is the half-borrowed-write hazard.
+  const cur = read();
+  cur.ses_B12b = {
+    sessionID: "ses_B12b", parentID: null, role: "main", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 4600, input: 4400, usable: 200000, reserve: null,
+    categories: {
+      user: 2000, assistant: 1800, reasoning: 0, toolArgs: 100,
+      toolOut: 300, system: 100, toolSchemas: 100, other: 0,
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(cur));
+  mod.onV2Compaction({
+    sessionID: "ses_B12b",
+    messages: [
+      { role: "user", content: [{ type: "text", text: "x".repeat(400) }] },
+      { role: "assistant", content: [{ type: "text", text: "y".repeat(400) }] },
+    ],
+    system: [], tools: {}, model: { id: "model-alpha", providerID: "test-provider" },
+  });
+  const borrowed = read().ses_B12b;
+  assert(
+    borrowed.preCompaction && borrowed.preCompaction.categories,
+    "the borrow path persists a preCompaction with categories",
+  );
+  assert(
+    borrowed.preCompaction.categories.user === 2000,
+    `the borrowed split is the persisted entry's own (got user=${borrowed.preCompaction.categories.user})`,
+  );
+  assert(
+    borrowed.preCompaction.ctx === 4600,
+    "the borrowed ctx still comes from the persisted entry",
+  );
+
+  // Shape safety: the persisted split is UNTRUSTED state.json input. Garbage
+  // values (a string where a number belongs) and an empty object both mean
+  // "no split" -> null, never fake zeros claiming every token is `other`.
+  const dirty = read();
+  const dirtyEntry = (id, categories) => ({
+    sessionID: id, parentID: null, role: "main", agent: null,
+    model: "model-alpha", providerID: "test-provider",
+    ctx: 4600, input: 4400, usable: 200000, reserve: null,
+    categories,
+    updatedAt: new Date().toISOString(),
+  });
+  dirty.ses_B12c = dirtyEntry("ses_B12c", { user: "2000", assistant: -5 });
+  dirty.ses_B12d = dirtyEntry("ses_B12d", {});
+  writeFileSync(HARNESS_STATE, JSON.stringify(dirty));
+  const dirtyPayload = {
+    messages: [
+      { role: "user", content: [{ type: "text", text: "z".repeat(200) }] },
+    ],
+    system: [], tools: {}, model: { id: "model-alpha", providerID: "test-provider" },
+  };
+  mod.onV2Compaction({ sessionID: "ses_B12c", ...dirtyPayload });
+  mod.onV2Compaction({ sessionID: "ses_B12d", ...dirtyPayload });
+  assert(
+    read().ses_B12c.preCompaction.categories == null,
+    "a non-numeric persisted split normalizes to null",
+  );
+  assert(
+    read().ses_B12d.preCompaction.categories == null,
+    "an empty persisted split object stays null",
   );
 });
 
@@ -5345,7 +5641,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T69, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T72, T57l)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -5582,6 +5878,21 @@ console.log("\n(g) Desktop GUI bundle...");
     if (!panelSrc.includes("sortFamilyRows(visible.slice(1), mode)")) {
       fatal("gui/panel.tsx must sort a COPY of the visible child rows (visible.slice(1)) - the poll data must not be reordered");
     }
+    // The poll/reset effect must be keyed on the stable session key: reading
+    // props.session.id directly re-ran on every MountedSession object
+    // replacement (same session) and wiped collapse/pagination/rows, which made
+    // clicks look inert. This source pin keeps the fix from silently reverting.
+    if (
+      !panelSrc.includes("on(") ||
+      !panelSrc.includes("props.session.key")
+    ) {
+      fatal("the Desktop panel poll must be keyed on props.session.key via on(...) - an object replacement would reset state");
+    }
+    // The root owns every direct child and needs its own toggle; losing it
+    // leaves the largest branch uncollapsible.
+    if (!panelSrc.includes("Collapse every subagent")) {
+      fatal("gui/panel.tsx lost the root (heading) collapse caret");
+    }
     // The time sorts need both keys on the row and the visible labels, or a
     // "by start" list would silently fall back to the server order.
     if (
@@ -5639,6 +5950,18 @@ console.log("\n(g) Desktop GUI bundle...");
     if (!tuiPanelSrc2.includes("familyTail(s.hidden, sumCtx(data().rows)).text")) {
       fatal("the TUI panel lost its hidden-rows tail (or stopped using the shared familyTail)");
     }
+    // B12: the /cx pre-compaction category line must render through the width-
+    // budgeted helper (top-N + "+K" tail), keep the "(est)" marker and stay
+    // inside the narrow-panel budget. Losing any of these either drops the line
+    // silently or clips its right edge on a 57-column panel.
+    if (
+      !tuiPanelSrc2.includes("preCatsLine(") ||
+      !tuiPanelSrc2.includes("before compaction cats: ") ||
+      !tuiPanelSrc2.includes('(est)') ||
+      !tuiPanelSrc2.includes("PRE_CAT_LINE_BUDGET")
+    ) {
+      fatal("the TUI panel lost the pre-compaction category line (preCatsLine / (est) / width budget)");
+    }
   }
   pass(
     `bundle: ${bundleRel} (${(bundle.length / 1024).toFixed(1)} kB, CJS, app-provided externals kept, newer than its sources)`,
@@ -5685,6 +6008,7 @@ console.log("\n(h) Desktop GUI runtime smoke...");
       return [() => value, (next) => { value = typeof next === "function" ? next(value) : next; }];
     },
     createEffect: (fn) => { try { fn(); } catch { /* no owner in the stub */ } },
+    on: (deps, fn) => { const value = deps(); return () => fn(value, undefined); },
     createMemo: (fn) => fn(),
     onMount: () => {},
     onCleanup: (fn) => cleanups.push(fn),

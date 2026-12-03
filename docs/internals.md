@@ -157,7 +157,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.4.3 (the merged PR #51271 description
+released host from 2.1.4 through 2.4.4 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the
@@ -241,7 +241,8 @@ answers with the root session plus every descendant; the GUI calls it through
 row KEYS are pinned (a literal list, enforced by gate T30); the output schemas
 set `additionalProperties: true` so a newer server adding a field cannot make an
 older window fail validation, and a freshly added key stays optional on the wire
-(`startedAt` today) so a new window keeps working against an older server.
+(`startedAt` and `depth` today) so a new window keeps working against an older
+server.
 
 The panel **polls** every 1.5 s (the pill every 5 s) instead of subscribing to
 events: the contract stays one method, a poll costs no provider call (the server
@@ -259,16 +260,36 @@ env override is read server-side, where `process.env` exists; the window has no
 renders a compact per-subagent category line and a summed `Family cats` line
 (descendants only, matching `/cx`) without touching the wire; clicking a row calls
 `ctx.tabs.open({ server, id }, { focus: true })` to show that session. The panel
-also indents each row by `familyDepth()` (root 0, direct child 1, grandchild 2)
-so the flat descendant list reads as a tree, and the sort control cycles
+also indents each row by its depth (root 0, direct child 1, grandchild 2) so the
+flat descendant list reads as a tree. Depth prefers the server's resolved `depth`
+and only falls back to `familyDepth()` against an older server. Tree order is
+depth-first pre-order over `parentID` (siblings in the server's input order,
+cycle-safe, the input array not mutated), so each parent is immediately followed
+by its subtree and a collapsed branch always hides the rows rendered under it;
+the server's BFS order interleaved levels and left a visible caret whose
+descendants sat past the cap. The sort control cycles
 `tree / by size / by start / by last reply` via `sortFamilyRows()` (unknown
-`startedAt`/`updatedAt` sort last; the input array is not mutated).
+`startedAt`/`updatedAt` sort last).
+
+**Phantom intermediates are resolved server-side.** The family walk descends
+THROUGH a phantom session (one registered but never measured, so it is not
+emitted as a row): a measured grandchild therefore arrives with
+`parentID = <phantom>`, which is not in the row set. `resolveFamilyTree()` (in
+`lib/format.js`, called by `collectFamilyReports`) re-parents each measured row to
+its nearest MEASURED ancestor present in the rows and records the TRUE `depth`
+(phantom hops counted), so the tree nests it correctly and collapsing the real
+ancestor hides it. `depth` is a new **optional** RPC row key (an older server
+does not emit it); the wire `parentID` is the resolved nearest measured ancestor.
 
 Each row that owns descendants gets a caret (**▾ / ▸**) that collapses its
-branch: `familyVisibility()` removes the hidden descendants BEFORE the split and
-the sort, so a collapsed branch disappears in every sort mode while the toggled
-row and the root stay visible (the check runs over the full `rows()` array, never
-the rendered page). A row whose subtree holds more than one session also shows
+branch, and the `SUBAGENTS (N)` heading has one for the root so the whole list can
+be collapsed at once: `familyVisibility()` removes the hidden descendants BEFORE
+the split and the sort, so a collapsed branch disappears in every sort mode while
+the toggled row and the root stay visible (the check runs over the full `rows()`
+array, never the rendered page). The poll/reset effect is keyed on
+`props.session.key` (via `on`), not the `MountedSession` object: the host replaces
+that object with the same key on route/move/tab-known, and re-running the effect
+would tear down the poll and clear collapse/pagination. A row whose subtree holds more than one session also shows
 `family <ctx> · N sessions` — the summed `ctx` of that session and everything
 below it (`subtreeTotals()`), self-inclusive and cycle-safe, since each subagent
 has its own window. Rows keep a stable identity across the 1.5 s poll
@@ -311,6 +332,9 @@ Shape:
     "ctx": 12000,
     "input": 11500,
     "reasoning": 200,
+    "categories": { "user": 3000, "assistant": 5000, "reasoning": 200,
+                    "toolArgs": 900, "toolOut": 1500, "system": 800,
+                    "toolSchemas": 400, "other": 200 },
     "cacheRead": null,
     "cacheWrite": null,
     "denom": 500000,
@@ -325,6 +349,16 @@ legacy entries without it fall back to the current window, and the pair
 (`ctx`, `denom`) is snapshotted together so a later model switch cannot
 re-base the percentage. A model switch drops a foreign `preCompaction` (the
 same rule categories follow).
+
+`categories` (B12) is the pre-compaction category split, so `/cx` can show what
+filled the window at the moment it was compacted. The primary hook derives it
+from the breakdown it just measured (`breakdownCategories(parts, input)`); the
+`event-snapshot` fallback derives it from its own breakdown cache; the
+`persisted-borrow` path copies the borrowed entry's `categories` (it belongs to
+the borrowed `ctx`). It is absent on entries written before 2.0.5 and `null` when
+no breakdown was available. It is an estimate like every category, but it
+describes a past request, so `/cx` prints it as
+`before compaction cats: s ... u ... (est)` under the `before compaction` line.
 
 `source` distinguishes the capture path:
 - `"compaction-hook"`: the compaction HOOK persisted the instance's own

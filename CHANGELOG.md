@@ -4,6 +4,44 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.5 - 2026-12-03
+
+- **Host alignment: opencode 2.4.4 / OpenTUI 0.9.12.** DevDependency pins
+  `@opencode/plugin` 2.4.3 -> 2.4.4 and `@opentui/*` 0.9.9 -> 0.9.12; the
+  compaction contract verified against the released 2.4.4 core is unchanged
+  (reserve = max(15%, 16k), window = min(input, context), output cap 256k).
+- **Collapsing/expanding a subagent branch now visibly changes the list.** The
+  tree order was the server's breadth-first walk, so a parent's children sat many
+  rows below it (after every sibling) - with the 20-row cap they were already
+  hidden, and clicking the caret changed no visible row ("nothing happens"). Tree
+  mode is now depth-first: each parent is immediately followed by its whole
+  subtree, so the caret hides exactly the rows rendered under it.
+- **The whole subagent list can be collapsed.** The `SUBAGENTS (N)` heading now
+  carries its own caret: it collapses every descendant at once (the root owns all
+  direct children and had no toggle before), and the existing `Expand branches`
+  control brings them back.
+- **The panel no longer resets on a session re-route.** Its poll, collapse,
+  pagination and rows were keyed on the `MountedSession` object; the host replaces
+  that object (same session) when it is routed, moved or its shell tab becomes
+  known, which tore the poll down and cleared the state so a click could appear
+  inert. State is now keyed on the stable session key.
+- **Nested branches behind an unmeasured intermediate collapse correctly.** The
+  family walk descends through a "phantom" session (registered but never
+  measured), so a measured grandchild used to arrive with no visible parent: the
+  tree drew it as a top-level row and collapsing its real ancestor hid nothing.
+  The server now re-parents each measured row to its nearest measured ancestor and
+  sends the true depth, so indentation and collapse stay correct (`depth` is a new
+  optional RPC row key).
+- **`/cx` shows the category split from BEFORE compaction (B12).** The
+  pre-compaction snapshot now carries the same eight categories as the live
+  breakdown, printed under the `before compaction` line as
+  `before compaction cats: ... (est)` - an estimate of what filled the window at
+  the moment it was compacted.
+- **E2E Desktop-guard diagnostics (B18).** When the live Desktop PID set changes
+  during the isolated run, the test now also prints each process's uptime and file
+  version (before and after), so an app self-update / restart can be told apart
+  from an external kill before the failure is investigated.
+
 ## 2.0.4 - 2026-12-01
 
 - **Subagent rows are readable at a glance and can be sorted by time.** The

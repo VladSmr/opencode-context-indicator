@@ -10,8 +10,13 @@ import type { Rpc } from "@opencode/plugin/rpc"
 /** One row of the Desktop context panel: one session, its own window. */
 export interface DesktopRow {
   readonly sessionID: string
-  /** "" for the root session of the family. */
+  /** "" for the root session of the family (resolved nearest measured ancestor). */
   readonly parentID: string
+  /**
+   * True depth from the root (0 = root, phantom hops counted). Optional on the
+   * wire: an older server does not emit it, so the panel walks parentID instead.
+   */
+  readonly depth?: number
   readonly agent: string
   readonly modelID: string
   readonly providerID: string
