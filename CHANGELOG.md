@@ -4,6 +4,70 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.6 - 2026-12-06
+
+- **Host alignment: opencode 2.4.5 / OpenTUI 0.9.13.** DevDependency pins
+  `@opencode/plugin` 2.4.4 -> 2.4.5 and `@opentui/*` 0.9.12 -> 0.9.13; the
+  compaction contract and the wire `tokens` shape verified against the
+  released 2.4.5 core are unchanged — what changed is this plugin's reading
+  of the token shape (see the semantics fix below).
+- **Cache hit rate in `/cx` (B21).** The prompt-cache line now ends with
+  `hit N%` — `cacheRead / input` over the last request's provider-reported
+  trio, e.g. `prompt cache read=12.0k write=1.1k (hit 27%; provider-reported)`.
+  The denominator is the full prompt — the plugin normalises the host's wire
+  usage first (`input = nonCached + cacheRead + cacheWrite`), so the cache
+  fields are not added to it again; a provider that reports no cache tokens
+  keeps its `n/a`
+  line, and a rate is only printed when the trio provably belongs to the
+  displayed request — the pair moves together with the full prompt it was
+  measured against, so a provider that went silent, a stale summary pair
+  against a newer input and entries written by older versions all stay `n/a`
+  instead of pinning a percentage. An unmeasured session never shows a
+  fabricated percentage. The
+  report payload carries the same rate as `cacheHit`, and the TUI panel's
+  compact cache line shows `r X / w Y (hit N%)` (provenance moved to `/cx` and
+  the docs to keep the 57-column budget).
+- **Wire usage semantics corrected (host 2.4.5).** The `tokens` shape carried
+  by `session.step.ended` is the host's `TokenUsage.Info`: `input` is
+  **non-cached only**, `output` is visible output (reasoning is a separate
+  field), and there is no `total`. The plugin now normalises the wire figure
+  to the full prompt (`input + cacheRead + cacheWrite`) once, at the
+  step.ended ingestion point, so the breakdown header's `input=`, the B25
+  calibration `exact=`, the category residual and the B21 denominator all
+  describe the same full prompt; on cached prompts they previously collapsed
+  (a clamped 100% hit, a shrunk residual). The window-usage fallback
+  (`ctx=`) includes `reasoning`, matching the host's own usage sum on hosts
+  whose wire carries no `total` (2.4.5). Entries written by older versions
+  carry the raw wire figure and no pairing proof — their hit rate reads `n/a`
+  and every figure refreshes on the next measurement.
+- **Table-vs-input calibration (B25).** A new
+  `calibration table=44.1k exact=44.1k (ok)` line in the breakdown log and
+  the final/compacted summaries checks that the printed table (every category
+  line, including the residual) adds up to the provider-exact input figure
+  the header prints. On a live measurement the residual is derived from the
+  input, so the pair matches by construction; a drift therefore flags a real
+  internal disagreement (a stale snapshot whose residual belongs to another
+  request, a mis-summing fallback). Deliberately not a per-category accuracy
+  claim: providers never report per-category tokens. Hidden when no breakdown
+  exists.
+- **Session deep link (B24).** The breakdown log and the final/compacted
+  summaries print `open opencode://session/<id>` — the host deep link
+  (handled by the Desktop app) opens the session across servers/locations,
+  which same-server tab navigation cannot do. Not in the `/cx` panel: a
+  `ses_` id cannot fit its width budget.
+- **Prompt-cache fallback in the breakdown log.** With no live usage figures
+  (a mirror instance, a fresh process after a restart) the log's prompt-cache
+  line now borrows the persisted trio from state.json — the same
+  live-first-then-persisted contract the report already used — instead of
+  downgrading to `n/a`. Borrowing happens only for an instance with no
+  request counters of its own; a live step whose provider stayed silent
+  prints `n/a` rather than re-using the previous request's pair against new
+  input.
+- **README: stale v1 screenshot removed.** `docs/sidebar.png` (from the very
+  first release, 2026-09-28) no longer matched any shipped surface; the README
+  now shows the `/cx` sidebar as an inline text sample built from the panel's
+  exact line formats.
+
 ## 2.0.5 - 2026-12-03
 
 - **Host alignment: opencode 2.4.4 / OpenTUI 0.9.12.** DevDependency pins

@@ -16,9 +16,9 @@
  *
  *     r = reasoning tokens, c = cache.read tokens (only when nonzero); cost is
  *     appended ONLY when the model config carries explicit pricing (custom
- *     providers usually omit it -> no cost noise). Metric = the native opencode
- *     overflow count: tokens.total when present, else input + output +
- *     cache.read + cache.write.
+ *     providers usually omit it -> no cost noise). Metric = the native window
+ *     usage: tokens.total when the host ships it, else input + output +
+ *     reasoning + cache.read + cache.write (see lib/estimate.js tokenCountOf).
  *   - toast signals: session.error, session.compacted, message.part.updated
  *     (compaction / retry parts), assistant info.error;
  *   - [main]/[sub] attribution via Session.parentID;
@@ -115,8 +115,8 @@
  * SHARED DESIGN
  * ---------------------------------------------------------------------------
  *
- *   - Metric: the native opencode overflow count — tokens.total when present,
- *     else input + output + cache.read + cache.write — compared against the
+ *   - Metric: the native window usage — tokens.total when the host ships it,
+ *     else input + output + reasoning + cache.read + cache.write — compared against the
  *     model's compaction ceiling (opencode calculateCeiling, released 2.x):
  *     window = min(input, context) when both are known, else input || context;
  *     reserve = max(15% of window, 16k when window >= 32k);
@@ -163,7 +163,7 @@ import {
   reserveFor,
   resetConfiguredBufferCache,
 } from "./lib/limits.js";
-import { breakdownCache, breakdownForModel, lastKnownCacheRead, lastKnownCacheWrite, lastKnownCtxCache, lastKnownInputCache, lastKnownReasoningCache, sessionAgentCache, sessionParentCache, sessionTotals } from "./lib/cache.js";
+import { breakdownCache, breakdownForModel, cacheHitRate, cacheHitRateLabel, lastKnownCacheRead, lastKnownCacheWrite, lastKnownCtxCache, lastKnownInputCache, lastKnownReasoningCache, sessionAgentCache, sessionParentCache, sessionTotals } from "./lib/cache.js";
 import { registerDesktopRpc, toDesktopRow } from "./lib/desktop.js";
 import {
   collectDescendantSessionIDs,
@@ -223,6 +223,8 @@ export {
   safeSaneOrNull,
   lastKnownCacheRead,
   lastKnownCacheWrite,
+  cacheHitRate,
+  cacheHitRateLabel,
   lastKnownCtxCache,
   breakdownCache,
   breakdownForModel,

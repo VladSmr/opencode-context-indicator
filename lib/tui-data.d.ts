@@ -23,6 +23,7 @@ export interface StateEntry {
   model?: string
   providerID?: string
   ctx?: number
+  /** FULL prompt: wire non-cached input + cache read + write (see cache.js promptTotalOf). */
   input?: number
   usable?: number | null
   reserve?: number | null
@@ -31,9 +32,11 @@ export interface StateEntry {
   categories?: Categories
   /** Per-tool tool-result split: tool name -> estimated tokens. */
   toolOutByTool?: Record<string, number>
-  /** Provider-reported prompt-cache tokens (exact; a subset of input). */
+  /** Provider-reported prompt-cache tokens (exact; a subset of the full prompt). */
   cacheRead?: number | null
   cacheWrite?: number | null
+  /** The full prompt the cache pair was measured against (pairing proof; null = legacy). */
+  cacheInput?: number | null
   /** Redundant tool output (waste detector). Findings here are path-free. */
   reclaim?: {
     tokens: number

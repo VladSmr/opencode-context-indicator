@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T72, T57l (176 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T76b, T57l (184 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -70,12 +70,12 @@ console.log("\n(a) Tarball composition...");
 const pkgMeta = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
 const declaredFiles = pkgMeta.files || [];
 // Expand any directory-wildcard entries to their expected member(s).
-// e.g. "lib/" -> every regular file under lib/; "docs/" -> the README screenshot
-// plus the shipped host-notes doc. The base published set is
+// e.g. "lib/" -> every regular file under lib/; "docs/" -> the shipped
+// host-notes doc (and any future screenshot). The base published set is
 // LICENSE, README.md, index.js, package.json, tui.ts, CHANGELOG.md (6 files);
 // the lib/ and
 // docs/ member counts are computed from the directories so module splits and
-// added screenshots are reflected automatically instead of needing a hardcoded
+// added docs are reflected automatically instead of needing a hardcoded
 // number.
 // Base files in `files[]` outside lib/ (index.js, package.json, tui.ts,
 // README.md, CHANGELOG.md, LICENSE).
@@ -113,7 +113,9 @@ declaredFiles.forEach((f) => {
       }
       // Allowlist, not an open wildcard: docs/ ships byte-for-byte to npm, so
       // a stray draft/log/env file must fail the gate instead of riding along.
-      // Images are screenshots; `internals.md` is the shipped host-notes doc.
+      // Images are (future) screenshots; `internals.md` is the shipped
+      // host-notes doc. The v1-era README screenshot was removed in 2.0.6
+      // (replaced by an inline text sample in the README itself).
       if (!/\.(png|jpe?g|gif|webp|svg)$/i.test(ent.name) && ent.name !== "internals.md") {
         fatal(`unexpected non-image file in docs/: ${ent.name}`);
       }
@@ -2083,6 +2085,406 @@ check("T23b prompt cache: non-finite / absurd provider values are dropped", () =
   );
   mod.writeStateFile("ses_T23S", "model-alpha", "test-provider", 100, 100, 0, { cacheRead: NaN, cacheWrite: -5 });
   assert(read().ses_T23S.cacheRead === null && read().ses_T23S.cacheWrite === null, "poisoned cache -> null");
+});
+
+// T73 (B21, 2.0.6) - cache hit-rate = read / input over the FULL prompt. The
+// WIRE `tokens` shape (2.4.5 TokenUsage.Info) carries a NON-CACHED input; the
+// plugin normalises it to the full prompt (wire input + cacheRead + cacheWrite)
+// at the step.ended ingestion point, so plain read/input is the correct rate
+// and the double-counting variants ("read / (input + read + write)" /
+// "read / (read + input)") would understate it.
+check("T73 cacheHitRate: read/input, clamps and n/a edges", () => {
+  assert(typeof mod.cacheHitRate === "function" && typeof mod.cacheHitRateLabel === "function", "helpers exported");
+  // Subset semantics: 90k cached of a 100k prompt is 90%, not 47%.
+  assert(Math.abs(mod.cacheHitRate(90000, 0, 100000) - 0.9) < 1e-9, "read/input on the full prompt");
+  assert(Math.abs(mod.cacheHitRate(600, 200, 1000) - 0.6) < 1e-9, "read+write both present");
+  // Provider reporting MORE cache than input (contract violation): the
+  // denominator grows to the cache sum and the ratio clamps to [0,1].
+  assert(mod.cacheHitRate(1000, 0, 500) === 1, "ratio clamped to 1");
+  assert(Math.abs(mod.cacheHitRate(30000, 25000, 40000) - 30000 / 55000) < 1e-9, "denominator grows to the cache sum");
+  // No cache figures at all -> null (the caller renders n/a, never 0%).
+  assert(mod.cacheHitRate(null, null, 1000) === null, "no cache figures -> null");
+  // Nothing measured (input unknown/0) -> null: no fabricated percentage.
+  assert(mod.cacheHitRate(50, null, 0) === null && mod.cacheHitRate(50, null, null) === null, "unknown input -> null");
+  // A write-only provider (reads always 0) is a valid 0, not n/a.
+  assert(mod.cacheHitRate(null, 200, 1000) === 0, "write-only provider -> 0");
+  // Label: whole percent, null -> n/a (the /cx text and the TUI panel share it).
+  assert(mod.cacheHitRateLabel(0.916) === "92%" && mod.cacheHitRateLabel(null) === "n/a", "label formatter");
+});
+
+// T73a (B21) - the session report carries cacheHit computed from the SAME trio
+// it reports (live lastKnown* first, then the persisted entry). ses_T23 was
+// written by T23 with input=1000, cacheRead=600, cacheWrite=200 and this
+// process has no live figures for it, so this IS the persisted-fallback path.
+// A session with cache figures but NO measured input stays null (computed
+// top-level: check() callbacks are synchronous).
+mod.writeStateFile("ses_T73X", "model-alpha", "test-provider", 0, 0, 0, { cacheRead: 100, cacheWrite: 0 });
+const repT73X = await mod.collectSessionReport(mockCtx, "ses_T73X", read(), Date.now() + 2000);
+// Round-2 review nit: the NEGATIVE side of the same-measurement gate in the
+// /cx report path. The persisted pair belongs to an OLDER request (its
+// cacheInput=1000) while the entry's displayed input is 1500 -> the rate must
+// stay null (the raw figures still report; the stale percentage must not).
+mod.writeStateFile("ses_T73Y", "model-alpha", "test-provider", 1500, 1500, 0, {
+  cacheRead: 600,
+  cacheWrite: 200,
+  cacheInput: 1000,
+});
+const repT73Y = await mod.collectSessionReport(mockCtx, "ses_T73Y", read(), Date.now() + 2000);
+check("T73a cache hit-rate: report field, persisted fallback denominator", () => {
+  assert(Math.abs(repT23.cacheHit - 0.6) < 1e-9, `report cacheHit from entry trio, got ${repT23.cacheHit}`);
+  assert(repT23.inputTokens === 1000, "denominator mirrors the report's own inputTokens");
+  assert(repT73X.cacheHit === null, `no measured input -> null, got ${repT73X.cacheHit}`);
+  assert(
+    repT73Y.cacheHit === null,
+    `pair from an older request (cacheInput 1000 vs input 1500) -> null, got ${repT73Y.cacheHit}`,
+  );
+});
+
+// T73b (B21) - the /cx text line renders the hit rate from the live trio and
+// keeps the n/a branch for providers that never reported cache. The maps come
+// straight from lib/cache.js (the SAME module instance v2.js and index.js
+// import), because index.js does not re-export the read/write maps.
+const v2ModT73 = await import(pathToFileURL(join(repoRoot, "lib", "v2.js")).href);
+const cacheModT73 = await import(pathToFileURL(join(repoRoot, "lib", "cache.js")).href);
+check("T73b buildLiveLinesV2: hit in the cache line, n/a branch intact", () => {
+  cacheModT73.lastKnownInputCache.set("ses_T73L", 1000);
+  cacheModT73.lastKnownCtxCache.set("ses_T73L", 1000);
+  cacheModT73.lastKnownCacheReadCache.set("ses_T73L", 600);
+  cacheModT73.lastKnownCacheWriteCache.set("ses_T73L", 200);
+  // The pair's own full-prompt figure (moved together with the pair) — the
+  // same-measurement gate requires it to equal the displayed input.
+  cacheModT73.lastKnownCacheInputCache.set("ses_T73L", 1000);
+  try {
+    const lines = v2ModT73.buildLiveLinesV2("ses_T73L", "model-alpha", "test-provider", 1000, 1000, 0);
+    const cacheLine = lines.find((l) => l.includes("prompt cache"));
+    assert(!!cacheLine && cacheLine.includes("hit 60%"), `hit rendered, got: ${cacheLine}`);
+    assert(cacheLine.includes("provider-reported"), "provenance tail kept");
+    // A NEWER input the pair was NOT measured against (the provider went
+    // silent after a cache-reporting request) keeps the rate at n/a — the
+    // figures still print, the stale percentage must not.
+    cacheModT73.lastKnownInputCache.set("ses_T73L", 1500);
+    const stale = v2ModT73
+      .buildLiveLinesV2("ses_T73L", "model-alpha", "test-provider", 1500, 1500, 0)
+      .find((l) => l.includes("prompt cache"));
+    assert(
+      !!stale && stale.includes("read=600") && stale.includes("hit n/a"),
+      `stale pair renders n/a, got: ${stale}`,
+    );
+    // No cache figures -> the n/a branch survives unchanged.
+    cacheModT73.lastKnownInputCache.set("ses_T73N", 1000);
+    cacheModT73.lastKnownCtxCache.set("ses_T73N", 1000);
+    const lines2 = v2ModT73.buildLiveLinesV2("ses_T73N", "model-alpha", "test-provider", 1000, 1000, 0);
+    assert(lines2.some((l) => l.includes("prompt cache n/a")), "n/a branch kept");
+    // B21 persisted fallback: with NO live cache figures the line borrows the
+    // trio from the shared state.json (the /cx report contract). ses_T73F is
+    // written here as a hook-measured entry with a cache trio; the build below
+    // has no live figures for it (0 counters), so the snapshot must fill both
+    // the line and the hit-rate denominator (600 / 1000 = 60%).
+    cacheModT73.breakdownCache.set("ses_T73F", {
+      userChars: 100,
+      assistantChars: 100,
+      reasoningChars: 0,
+      toolArgsChars: 0,
+      toolOutChars: 0,
+      toolOutByTool: {},
+      systemChars: 100,
+      toolSchemasChars: 50,
+      reclaim: null,
+      capturedAt: Date.now(),
+      source: "context-hook",
+    });
+    mod.writeStateFile("ses_T73F", "model-alpha", "test-provider", 1000, 1000, 0, {
+      cacheRead: 600,
+      cacheWrite: 200,
+    });
+    cacheModT73.breakdownCache.delete("ses_T73F");
+    const fb = v2ModT73
+      .buildLiveLinesV2("ses_T73F", "model-alpha", "test-provider", 0, 0, 0)
+      .find((l) => l.includes("prompt cache"));
+    assert(!!fb && fb.includes("hit 60%"), `persisted trio fallback, got: ${fb}`);
+    // Same persisted trio, but a caller that passes BORROWED counters (the
+    // compaction hook re-printing the persisted measurement in a fresh
+    // process): the args look non-zero, yet the input itself came from the
+    // snapshot, so the pair and the denominator still describe ONE measurement
+    // and the fallback must fire (a too-strict counter gate printed n/a here).
+    const borrowed = v2ModT73
+      .buildLiveLinesV2("ses_T73F", "model-alpha", "test-provider", 1000, 1000, 0)
+      .find((l) => l.includes("prompt cache"));
+    assert(
+      !!borrowed && borrowed.includes("hit 60%"),
+      `borrowed-counters build keeps the persisted trio, got: ${borrowed}`,
+    );
+  } finally {
+    for (const sid of ["ses_T73L", "ses_T73N"]) {
+      cacheModT73.lastKnownInputCache.delete(sid);
+      cacheModT73.lastKnownCtxCache.delete(sid);
+      cacheModT73.lastKnownCacheReadCache.delete(sid);
+      cacheModT73.lastKnownCacheWriteCache.delete(sid);
+      cacheModT73.lastKnownCacheInputCache.delete(sid);
+    }
+  }
+});
+
+// T73c (B21, 2.0.6 review) - the step.ended caller passes THIS step's cache
+// figures explicitly, so a provider that went silent on one step prints n/a
+// instead of re-using the previous step's pair against the new input. The
+// summary callers (no stepCache) keep the last-known figures by contract.
+check("T73c buildLiveLinesV2: stepCache scopes the cache line to the current step", () => {
+  cacheModT73.lastKnownInputCache.set("ses_T73M", 1000);
+  cacheModT73.lastKnownCtxCache.set("ses_T73M", 1000);
+  // Previous step's figures linger in the per-session maps (only non-null
+  // figures are recorded, so a silent step leaves them stale).
+  cacheModT73.lastKnownCacheReadCache.set("ses_T73M", 600);
+  cacheModT73.lastKnownCacheWriteCache.set("ses_T73M", 200);
+  cacheModT73.lastKnownCacheInputCache.set("ses_T73M", 1000);
+  try {
+    // A summary build (no stepCache) keeps the last-known pair: 600/1000.
+    const summary = v2ModT73
+      .buildLiveLinesV2("ses_T73M", "model-alpha", "test-provider", 1000, 1000, 0)
+      .find((l) => l.includes("prompt cache"));
+    assert(!!summary && summary.includes("hit 60%"), `summary keeps last-known, got: ${summary}`);
+    // The step build with THIS step's figures absent must print n/a - mixing
+    // the stale pair with the new input is exactly the regression this pins.
+    const silent = v2ModT73
+      .buildLiveLinesV2(
+        "ses_T73M",
+        "model-alpha",
+        "test-provider",
+        1000,
+        1000,
+        0,
+        undefined,
+        { read: null, write: null },
+      )
+      .find((l) => l.includes("prompt cache"));
+    assert(!!silent && silent.includes("prompt cache n/a"), `silent step prints n/a, got: ${silent}`);
+    // A step WITH figures uses exactly those, not the map's stale pair.
+    const stepped = v2ModT73
+      .buildLiveLinesV2(
+        "ses_T73M",
+        "model-alpha",
+        "test-provider",
+        1000,
+        1000,
+        0,
+        undefined,
+        { read: 300, write: 100 },
+      )
+      .find((l) => l.includes("prompt cache"));
+    assert(
+      !!stepped &&
+        stepped.includes("read=300") &&
+        stepped.includes("write=100") &&
+        stepped.includes("hit 30%"),
+      `step figures win over the map, got: ${stepped}`,
+    );
+    // T73d (B21 review): a BORROWED snapshot (the header's input is the
+    // entry's) renders the SNAPSHOT's own pair even when a live stepCache is
+    // present — pairing this step's figures with a borrowed input would mix
+    // two requests. ses_T73B2: hook-measured entry (the breakdownCache seeding
+    // is what stamps the entry's hook provenance), input 2000, trio 1000/500
+    // (cacheInput stamped = 2000 by the writer); the build is called with a
+    // foreign input 3000 and a fresh step pair 300/0.
+    cacheModT73.breakdownCache.set("ses_T73B2", {
+      userChars: 100,
+      assistantChars: 100,
+      reasoningChars: 0,
+      toolArgsChars: 0,
+      toolOutChars: 0,
+      toolOutByTool: {},
+      systemChars: 100,
+      toolSchemasChars: 50,
+      reclaim: null,
+      capturedAt: Date.now(),
+      source: "context-hook",
+    });
+    mod.writeStateFile("ses_T73B2", "model-alpha", "test-provider", 2000, 2000, 0, {
+      cacheRead: 1000,
+      cacheWrite: 500,
+    });
+    cacheModT73.breakdownCache.delete("ses_T73B2");
+    const borrowed2 = v2ModT73
+      .buildLiveLinesV2(
+        "ses_T73B2",
+        "model-alpha",
+        "test-provider",
+        3000,
+        3000,
+        0,
+        undefined,
+        { read: 300, write: 0 },
+      )
+      .find((l) => l.includes("prompt cache"));
+    assert(
+      !!borrowed2 &&
+        borrowed2.includes("read=1.0k") &&
+        borrowed2.includes("write=500") &&
+        borrowed2.includes("hit 50%"),
+      `borrowed snapshot keeps its own pair, got: ${borrowed2}`,
+    );
+    assert(!borrowed2.includes("hit 10%"), "no mixed read/new-input rate");
+    assert(!borrowed2.includes("read=300"), "no mixed step figures either");
+  } finally {
+    cacheModT73.lastKnownInputCache.delete("ses_T73M");
+    cacheModT73.lastKnownCtxCache.delete("ses_T73M");
+    cacheModT73.lastKnownCacheReadCache.delete("ses_T73M");
+    cacheModT73.lastKnownCacheWriteCache.delete("ses_T73M");
+    cacheModT73.lastKnownCacheInputCache.delete("ses_T73M");
+    cacheModT73.breakdownCache.delete("ses_T73B2");
+  }
+});
+
+// T74 (B25, 2.0.6) - calibration: does the PRINTED table (every category line
+// INCLUDING the residual `other`) add up to the provider-exact PROMPT figure
+// (effInput)? The live-shape breakdown carries NO otherChars - the residual is
+// re-derived from input - so a live measurement prints (ok) BY CONSTRUCTION,
+// even when the ctx headline differs from the input (the headline may include
+// response tokens; calibrating against it would print a constant -output%
+// nobody can act on). The exact figure is the usage input, so a drift means a
+// real internal disagreement: a stale snapshot whose persisted residual
+// belongs to another input, or a mis-summing fallback. Hidden without a
+// breakdown (never a fabricated calibration).
+check("T74 buildLiveLinesV2: calibration table vs exact (ok / drift / hidden)", () => {
+  const liveShape = () => ({
+    model: "model-alpha",
+    userChars: 400,
+    assistantChars: 300,
+    reasoningChars: 0,
+    toolArgsChars: 0,
+    toolOutChars: 0,
+    systemChars: 250,
+    toolSchemasChars: null,
+    capturedAt: new Date().toISOString(),
+    source: "context-hook",
+  });
+  cacheModT73.breakdownCache.set("ses_T74", liveShape());
+  cacheModT73.breakdownCache.set("ses_T74X", liveShape());
+  // Snapshot shapes: the hook persisted its OWN residual. otherChars 50
+  // belongs to THIS input (950 + 50 = 1000 -> ok); 150 belongs to another
+  // request (950 + 150 = 1100 vs exact 1000 -> a +10% drift).
+  cacheModT73.breakdownCache.set("ses_T74S", { ...liveShape(), otherChars: 50 });
+  cacheModT73.breakdownCache.set("ses_T74D", { ...liveShape(), otherChars: 150 });
+  try {
+    const ok = v2ModT73
+      .buildLiveLinesV2("ses_T74", "model-alpha", "test-provider", 1000, 1000, 0)
+      .find((l) => l.includes("calibration"));
+    assert(!!ok, "calibration present with a breakdown");
+    assert(ok.includes("table=1.0k") && ok.includes("exact=1.0k"), `table adds up: ${ok}`);
+    assert(ok.includes("(ok)"), `live measurement prints (ok), got: ${ok}`);
+    // The ctx headline (1100 - e.g. a total that includes output tokens) must
+    // NOT move the calibration: its exact figure is the usage input.
+    const ctxIgnore = v2ModT73
+      .buildLiveLinesV2("ses_T74X", "model-alpha", "test-provider", 1000, 1100, 0)
+      .find((l) => l.includes("calibration"));
+    assert(!!ctxIgnore && ctxIgnore.includes("(ok)"), `headline ctx must not shift the calibration: ${ctxIgnore}`);
+    // A consistent persisted residual counts once (950 + 50 = 1000 -> ok).
+    const snap = v2ModT73
+      .buildLiveLinesV2("ses_T74S", "model-alpha", "test-provider", 1000, 1000, 0)
+      .find((l) => l.includes("calibration"));
+    assert(!!snap && snap.includes("(ok)"), `consistent snapshot residual: ${snap}`);
+    // A stale/mismatched persisted residual (another request's other) shows as
+    // a signed one-decimal drift against THIS input.
+    const drift = v2ModT73
+      .buildLiveLinesV2("ses_T74D", "model-alpha", "test-provider", 1000, 1000, 0)
+      .find((l) => l.includes("calibration"));
+    assert(
+      drift.includes("table=1.1k") && drift.includes("exact=1.0k"),
+      `drift numbers: ${drift}`,
+    );
+    assert(drift.includes("(table +10.0%)"), `signed drift: ${drift}`);
+    // No breakdown -> the line is hidden entirely.
+    const none = v2ModT73.buildLiveLinesV2("ses_T74N", "model-alpha", "test-provider", 1000, 1000, 0);
+    assert(!none.some((l) => l.includes("calibration")), "no breakdown -> no calibration line");
+  } finally {
+    for (const sid of ["ses_T74", "ses_T74X", "ses_T74S", "ses_T74D"]) {
+      cacheModT73.breakdownCache.delete(sid);
+    }
+  }
+});
+
+// T75 (B24, 2.0.6) - the copyable host deep link for the root session
+// (cross-server navigation that ctx.tabs.open cannot do).
+check("T75 buildLiveLinesV2: opencode://session/<id> link line", () => {
+  const lines = v2ModT73.buildLiveLinesV2("ses_T75", "model-alpha", "test-provider", 100, 100, 0);
+  const link = lines.find((l) => l.includes("opencode://session/ses_T75"));
+  assert(!!link && link.trimStart().startsWith("open"), `deep link line: ${link}`);
+});
+
+// T76 (2.0.6 host alignment) - the WIRE `tokens` shape (TokenUsage.Info on
+// session.step.ended, verified against the released 2.4.5 binary) carries a
+// NON-CACHED `input` and no `total`; the plugin normalises to the FULL prompt
+// (input + cache read + write) at the step.ended ingestion point and its
+// window-usage fallback (tokenCountOf) includes `reasoning` (the same sum the
+// host's own usage displays compute). Pins the normalisation ARITHMETIC; the
+// wire SHAPE itself is pinned by drift-watch + e2e Check B against the
+// released host, not by these pure-function sums.
+const cacheModT76 = await import(
+  pathToFileURL(join(repoRoot, "lib", "cache.js")).href
+);
+const estModT76 = await import(
+  pathToFileURL(join(repoRoot, "lib", "estimate.js")).href
+);
+check("T76 promptTotalOf + tokenCountOf: wire->full prompt normalisation", () => {
+  // Full prompt = non-cached input + cache read + write (the B21 denominator).
+  assert(
+    cacheModT76.promptTotalOf(1000, 600, 200) === 1800,
+    "input + read + write",
+  );
+  // A provider with no cache figures makes the wire input the full prompt.
+  assert(
+    cacheModT76.promptTotalOf(1000, null, null) === 1000,
+    "no cache figures -> wire input alone",
+  );
+  assert(
+    cacheModT76.promptTotalOf(0, 500, 0) === 500 && cacheModT76.promptTotalOf(null, null, null) === 0,
+    "absent/zero-safe",
+  );
+  // Window usage: 2.4.5 wire has no `total`, the fallback sum includes
+  // reasoning (the wire `output` is visible output only).
+  assert(
+    estModT76.tokenCountOf({ input: 100, output: 50, reasoning: 70, cache: { read: 200, write: 25 } }) === 445,
+    "input + output + reasoning + read + write",
+  );
+  // Legacy shapes keep working (nested cache, flat cache fields, total wins).
+  assert(
+    estModT76.tokenCountOf({ total: 999, input: 1 }) === 999,
+    "legacy total still wins",
+  );
+  assert(
+    estModT76.tokenCountOf({ input: 10, output: 5, cacheRead: 20, cacheWrite: 5 }) === 40,
+    "flat cache fallbacks",
+  );
+});
+
+// T76b (2.0.6 review) - the CONTRACT side T76 cannot see: a synthetic
+// session.step.ended payload in the exact 2.4.5 wire shape, pushed through the
+// exported pure ingestion (the same function the live event handler calls).
+// Asserts the wire/non-cached input is normalised to the full prompt, the
+// sanitised pair survives, and the window-usage sum includes reasoning.
+const v2ModT76 = await import(pathToFileURL(join(repoRoot, "lib", "v2.js")).href);
+check("T76b ingestStepTokens: 2.4.5 wire shape -> full prompt figures", () => {
+  const s = v2ModT76.ingestStepTokens({
+    sessionID: "ses_T76b",
+    tokens: { input: 1000, output: 120, reasoning: 70, cache: { read: 600, write: 200 } },
+  });
+  assert(s.wireInput === 1000, `raw wire input kept for the processed metric: ${s.wireInput}`);
+  assert(s.fullInput === 1800, `full prompt = wire input + read + write: ${s.fullInput}`);
+  assert(s.ctx === 1000 + 120 + 70 + 600 + 200, `window usage includes reasoning: ${s.ctx}`);
+  assert(s.cacheRead === 600 && s.cacheWrite === 200, "sanitised pair survives");
+  assert(s.output === 120 && s.reasoning === 70, "output/reasoning passthrough");
+  // A provider that reports nothing cache-shaped: the wire input IS the full
+  // prompt (and no pair -> the hit rate stays n/a downstream).
+  const bare = v2ModT76.ingestStepTokens({
+    sessionID: "ses_T76b",
+    tokens: { input: 1000, output: 10 },
+  });
+  assert(bare.fullInput === 1000 && bare.cacheRead === null && bare.cacheWrite === null, "no cache figures -> full prompt = wire input, pair null");
+  // Garbage in the cache fields never reaches a denominator/percentage.
+  const junk = v2ModT76.ingestStepTokens({
+    sessionID: "ses_T76b",
+    tokens: { input: 500, output: 10, cache: { read: NaN, write: -5 } },
+  });
+  assert(junk.cacheRead === null && junk.cacheWrite === null && junk.fullInput === 500, `NaN/negative cache sanitised: ${JSON.stringify(junk)}`);
 });
 
 // T24 - waste detector: redundant tool output already in context (repeated
@@ -5516,8 +5918,8 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
       .filter(([, value]) => value instanceof Map)
       .map(([name]) => name);
     assert(
-      exportedMaps.length === 22,
-      `capped map count ${exportedMaps.length}, expected 22: ${exportedMaps.join(",")}`,
+      exportedMaps.length === 23,
+      `capped map count ${exportedMaps.length}, expected 23: ${exportedMaps.join(",")}`,
     );
     const plain = exportedMaps.filter((name) => !(cacheMod[name] instanceof cacheMod.RecencyMap));
     assert(plain.length === 0, `not recency-ordered: ${plain.join(",")}`);
@@ -5641,7 +6043,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T72, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T76b, T57l)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -5660,6 +6062,7 @@ const scanFiles = [
   "README.md",
   "package.json",
   "CHANGELOG.md",
+  "docs/internals.md",
   "vite.gui.config.mjs",
   "tsconfig.gui.json",
 ];
@@ -5670,7 +6073,8 @@ for (const dir of ["lib", "test", "gui"]) {
     if (ent.isFile()) scanFiles.push(`${dir}/${ent.name}`);
   }
 }
-// docs/ holds images only (gate (a) enforces it).
+// docs/internals.md ships in the tarball (gate (a) allowlist), so it is
+// scanned above; any other docs/ entry is a binary screenshot with no text.
 
 const hits = [];
 for (const rel of scanFiles) {
@@ -5961,6 +6365,17 @@ console.log("\n(g) Desktop GUI bundle...");
       !tuiPanelSrc2.includes("PRE_CAT_LINE_BUDGET")
     ) {
       fatal("the TUI panel lost the pre-compaction category line (preCatsLine / (est) / width budget)");
+    }
+    // B21: the panel's compact prompt-cache line is a source-pinned contract
+    // like the pre-compaction line above - losing the hit-rate tail or the
+    // label helper would silently degrade the 57-column panel.
+    if (
+      !tuiPanelSrc2.includes("prompt cache r ") ||
+      !tuiPanelSrc2.includes(" / w ") ||
+      !tuiPanelSrc2.includes(" (hit ") ||
+      !tuiPanelSrc2.includes("cacheHitRateLabel(")
+    ) {
+      fatal("the TUI panel lost the prompt-cache hit-rate line (cacheLine / cacheHitRateLabel)");
     }
   }
   pass(

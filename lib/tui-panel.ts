@@ -22,6 +22,7 @@ import {
   panelRole,
   safeText,
 } from "./contributors.js"
+import { cacheHitRate, cacheHitRateLabel } from "./cache.js"
 
 // Mirrors the Contributor shape produced by measureContributors()
 // (lib/contributors.js).
@@ -729,12 +730,31 @@ export function BreakdownPanel(props: {
       ? " (" + fmt(num(data().root?.reserve)) + " reserve)"
       : "")
 
+  // B21 (2.0.6): the hit rate reads the SAME entry trio the raw figures come
+  // from (read / write / input — the entry's input is the FULL prompt, see
+  // cacheHitRate) and only when the entry proves the pairing: cacheInput (the
+  // full prompt the pair was measured against) must equal the displayed input.
+  // A provider that stopped reporting cache, or a legacy entry without the
+  // field, keeps the rate at n/a instead of pinning a stale percentage.
+  // Replaces the old "(provider-reported)" tail: the provenance is documented
+  // in the /cx text and the README, the panel line stays width-budgeted.
   const cacheLine = (): string =>
     "  prompt cache r " +
     fmt(num(data().root?.cacheRead)) +
     " / w " +
     fmt(num(data().root?.cacheWrite)) +
-    " (provider-reported)"
+    " (hit " +
+    cacheHitRateLabel(
+      data().root?.cacheInput != null &&
+        data().root.cacheInput === data().root?.input
+        ? cacheHitRate(
+            data().root?.cacheRead,
+            data().root?.cacheWrite,
+            data().root?.input,
+          )
+        : null,
+    ) +
+    ")"
 
   const reclaimLine = (): string =>
     "  reclaim ~" +

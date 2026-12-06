@@ -9,10 +9,30 @@ The package ships a **dual V1 + V2 plugin**, an optional TUI module (`./tui`:
 live sidebar, composer capsule, zero-LLM `/cx` panel with measured contributors
 and redacted export) and an **experimental Desktop GUI part**
 (`./gui-experimental`: side-panel tab + composer pill). V2 is tested against
-**opencode 2.4.4 / OpenTUI 0.9.12** (and on the 2.2.0-2.2.5 Desktop CLI); V1
+**opencode 2.4.5 / OpenTUI 0.9.13** (and on the 2.2.0-2.2.5 Desktop CLI); V1
 against 1.18.29+. **V1 is feature-frozen** (bug fixes only).
 
-![TUI sidebar — per-category context breakdown](docs/sidebar.png)
+The `/cx` panel (terminal TUI) renders the family view compactly — the
+lines below use the panel's exact formats and default 60-column grid (the old
+v1 screenshot was dropped: it no longer matched any shipped surface):
+
+```text
+Context breakdown — auto 45.2k/104.0k (43%)
+family total 71.3k across 2 sessions (sum of windows)
+role            model    ctx         cost    updated
+main            auto     45.2k       $0.41   14:32:10
+sub             auto     26.1k       $0.12   14:31:58
+  prompt cache r 12.0k / w 1.1k (hit 27%)
+  compact at 104.0k (20.0k reserve)
+  reclaim ~9.8k redundant tool output (3 dup)
+largest contributors (measured)
+1. user msg_1 message — 4.2k tokens (est)
+2. assistant msg_2 message — 3.1k tokens (est)
+3. assistant call_7 tool args (bash) — 0.3k tokens (est)
+measured != server categories: contributors attribute outputs per tool call; the server's toolOut category only totals them
+tool results by tool
+read 12.0k tokens · fetch 4.1k tokens
+```
 
 ---
 
@@ -33,12 +53,14 @@ For every served request the plugin estimates how the context window is split:
   tool schemas 1.4k (est tokens)
   other       5.6k (= input - sum of estimates)
   source      context-hook
-  prompt cache read=12.0k write=1.1k (provider-reported; subset of input)
+  calibration table=44.1k exact=44.1k (ok)
+  open        opencode://session/ses_abc
+  prompt cache read=12.0k write=1.1k (hit 27%; provider-reported; subset of input)
   reclaim     ~9.8k redundant tool output (3 duplicate(s) — estimate)
   subagents   2 session(s): in=8.1k out=2.3k r=1.0k worst=12% depths=2/0/0 truncated
-    60950ctx ctx=60.9k (5%) u=400 a=400 r=0 t=0
+    60950cde ctx=60.9k (5%) u=400 a=400 r=0 t=0
     +1 more child session(s)
-  family cats u=1000 a=1500 r=0 t=500 to=200 s=n/a ts=n/a o=500
+  family cats u=1000 a=1500 r=0 t=500 to=200 s=0 ts=0 o=500
   combined    in=287.1k out=70.0k r=0
 ```
 
@@ -46,8 +68,12 @@ For every served request the plugin estimates how the context window is split:
   (Cyrillic ≈ 2.5, CJK ≈ 1.5, latin/ASCII ≈ 4 chars/token) — not a tokenizer.
   `reasoning` also carries the exact value reported by the model when present.
 * `other` is the residual (`input − sum of estimates`): images/media and unknown
-  part types. `ctx` is OpenCode's native overflow count: `tokens.total` when
-  present, else `input + output + cache.read + cache.write`. Percentages are
+  part types. `ctx` is the native window usage: `tokens.total` when the host
+  ships it, else `input + output + reasoning + cache.read + cache.write` (the
+  wire `output` is visible output only — reasoning is a separate field, and
+  opencode 2.4.5 no longer ships `total`). The wire `input` itself is
+  **non-cached only**, so the plugin stores the full prompt
+  (`input + cacheRead + cacheWrite`). Percentages are
   **not clamped** at 100% — exceeding the window stays visible.
 * `toolOut` names the former blind spot: **tool results** fed back into the
   context (webfetch pages, file reads, command output). `/cx` splits it **by
@@ -56,10 +82,46 @@ For every served request the plugin estimates how the context window is split:
   is just the subagent's session ID - the child reports back on its own idle,
   so subagent content is tracked per child session (see `subagents` and the
   `/cx` family view), not as a heavy parent `toolOut` row.
+* `calibration` (B25, 2.0.6) checks that the printed table **adds up to the
+  provider-exact input**: the sum of every category line INCLUDING the residual
+  `other` vs the same `input=` figure the header prints (`calibration
+  table=44.1k exact=44.1k (ok)`). On a live measurement the residual is derived
+  from the input, so the pair matches by construction — the line earns its
+  place by catching a borrowed/stale breakdown whose persisted residual
+  belongs to a different request's input, and any mis-summing regression. It
+  is deliberately **not** a per-category accuracy claim: providers never
+  report per-category tokens, so the chars/4 estimates cannot be calibrated
+  against anything but the residual they define. Hidden when no breakdown was
+  captured (never a fabricated calibration). Rendered in the breakdown log
+  and the final/compacted summaries.
+* `open` (B24, 2.0.6) is the host's **deep link** (`opencode://session/<id>`,
+  handled by the Desktop app): it opens the session across
+  servers/locations — what same-server tab navigation cannot do. Printed
+  where the ids live — the breakdown log and the final/compacted summaries,
+  not the `/cx` panel (a `ses_` id cannot fit its width budget); per-child
+  ids are already printed in the subagent rows.
 * `prompt cache` is **provider-reported and exact** (`tokens.cache.read` /
   `.write`); it is a *subset* of input, so it is deliberately **not** added to the
   category sum (a cache read means the provider served those tokens from its
   cache, not that they left the window). `n/a` when the provider reports nothing.
+* `hit` (B21, 2.0.6) is the **prompt-cache hit rate** of the last request:
+  `cacheRead / input`. The host's WIRE `tokens` shape (what
+  `session.step.ended` carries) reports a **non-cached** `input`, so the plugin
+  normalises it to the full prompt first
+  (`input = nonCached + cacheRead + cacheWrite`) and the cache fields are NOT
+  added to the denominator again — 90k cached tokens of a 100k prompt print
+  90%, not a clamped 100% (a double-counting draft formula considered while
+  building this feature would have printed 47%; no hit rate shipped in 2.0.5).
+  The rate is computed from the same
+  trio that is printed (live usage first, the persisted snapshot after a
+  restart) and reads `n/a` unless the pairing is proven: the pair moves
+  together with the full prompt it was measured against, and the rate prints
+  only against that same input. So `n/a` covers a provider that reports no
+  cache figures for the current request (a live step never re-uses the
+  previous request's pair against new input), a stale summary pair against a
+  newer input, legacy entries without the pairing figure, and anything
+  unmeasured.
+  The TUI panel shows the same rate in its compact `r / w (hit N%)` line.
 * `subagents` (V1 free-text log) rolls up the **whole descendant tree**: BFS, at
   most **3 levels** and **64 sessions** (counted at discovery, so a deep fan-out
   cannot slip past the cap), a visited set for cycles, a failing child isolated,
@@ -518,8 +580,8 @@ behaves like an npm install ([Live sidebar](#live-sidebar)).
 * **OpenCode ≥ 1.18.29** for V1. **V1 is feature-frozen** (bug fixes only): it
   relies on `experimental.chat.*` hooks, and if those change or stop firing the
   breakdown falls back to throttled `session.messages` fetches.
-* **OpenCode ≥ 2.2.3** for V2 with TUI surfaces (verified on **2.4.4** /
-  OpenTUI **0.9.12**, and on the 2.2.0-2.2.5 Desktop CLI). Server-only V2 works on
+* **OpenCode ≥ 2.2.3** for V2 with TUI surfaces (verified on **2.4.5** /
+  OpenTUI **0.9.13**, and on the 2.2.0-2.2.5 Desktop CLI). Server-only V2 works on
   2.0.16+. The TUI module is typed against
   the host's OpenTUI generation, so older hosts (0.7, 0.6) may not load it.
 * **TUI surfaces** resolve `@opentui/core`, `@opentui/solid` and `solid-js` from
@@ -589,7 +651,7 @@ event / hook path must never throw into the caller.
 
 ```bash
 npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T72 + T57l + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T76b + T57l + GUI gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -612,9 +674,9 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 | (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and `internals.md` only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T72, T57l | **176 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache, waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the V1/V2 rollup or the B19 family aggregation |
-| (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `package.json`, the GUI build config) or the test tree | compliance |
-| (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/` is not text-scanned) | English-only source rule |
+| (d) unit harness T1-T76b, T57l | **184 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup or the B19 family aggregation |
+| (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `package.json`, the GUI build config) or the test tree | compliance |
+| (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` is text-scanned with it) | English-only source rule |
 | (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
 | (h) Desktop GUI runtime smoke | loads the built bundle with synthetic host modules and runs `setup()` against a fake window context: the four contributions are registered (`Panel`/`MenuItem`/`Command`/`ComposerPill`), the panel lists its tab only while the host stores the key, the RPC contract is defined, and the pill renders `70% ctx` with the warning tone from a 70/100 row and clears its poll on cleanup | a renamed host member or a changed entry shape loads fine but renders nothing in the Desktop; text-level bundle checks cannot see it |
 
@@ -652,6 +714,26 @@ The full run needs a model for the one round-trip: set `OPENCODE_E2E_MODEL` to
 is **required** in full mode and the script exits with an instruction if it is
 unset. `--quick` needs no model.
 
+### Manual smoke test (per release)
+
+The gates are exhaustive but synthetic; before publishing, run the plugin
+against a **live** host once and eyeball the real surfaces. This checklist is
+the canonical one — it matches the shipped surfaces only (the historical
+`/context` and `/context-breakdown` commands were **removed in 1.9.0** and must
+not creep back into this list):
+
+| Surface | Where | Expect |
+| --- | --- | --- |
+| Breakdown log (B25/B24) | `%TEMP%/context-breakdown.log` (`$TMPDIR/context-breakdown.log`) after any served request | the per-category table with `calibration table=... exact=... (ok)` on a live request and `open opencode://session/<id>` right below it; `n/a` only where the provider stayed silent |
+| Per-model percentages | the same log, a session with subagents | bigger windows print smaller percentages - no inflated numbers |
+| `/cx` session panel | terminal TUI, zero LLM calls | family rows, the `r X / w Y (hit N%)` cache line, measured contributors, the redacted export |
+| `/context-diff` | TUI or Desktop | the only registered slash command; the delta vs the previous distinct measurement (`No previous measurement yet` on a fresh session) |
+| Sidebar + composer capsule | terminal TUI | the eight-category block appends to the host sidebar (`<leader>b`); the `NN% ctx` pill sits in the composer footer |
+| Desktop panel | Desktop app | the side-panel tab mirrors the same state (TUI slots do not exist there) |
+
+Anything the docs claim beyond this list is a doc bug: fix the docs, not the
+checklist.
+
 ### CI
 
 `.github/workflows/ci.yml` runs on every push/PR to `main`, on `workflow_dispatch`,
@@ -661,7 +743,7 @@ repo inactivity — a push or manual run re-enables them):
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
    entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
 2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 176 unit checks, via the esbuild
+3. `test/prepublish.mjs` - gates **(a)-(h)**, 184 unit checks, via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
 4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift

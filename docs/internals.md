@@ -157,7 +157,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.4.4 (the merged PR #51271 description
+released host from 2.1.4 through 2.4.5 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the
@@ -310,12 +310,40 @@ reserved for compaction), `limit` (context window), `reasoning`,
 `system-transform` (V1) / `client-context` / `snapshot` - any hook-family source
 wins, a fallback never overwrites it), `toolOutByTool` (per-tool repeated-output
 estimate), `reclaim` (duplicate tool output, bounded), `cacheRead`/`cacheWrite`
-(provider-reported prompt-cache tokens), `compactedAt`/`compactStale`, `previous`
+(provider-reported prompt-cache tokens; the B21 hit rate is `cacheRead / input` —
+the plugin normalises the host's WIRE `tokens` to the full prompt first
+(`input = nonCached + cacheRead + cacheWrite`; the wire `tokens.input` is
+non-cached only per the 2.4.5 `TokenUsage.Info` contract), so the cache fields
+are never re-added to the denominator; the entry also carries `cacheInput`, the
+full prompt the pair was measured against, and the rate prints only when
+`cacheInput === input` — a provider that went silent, a summary pair against a
+newer input and legacy entries without the figure all render `n/a`; `n/a` also
+when the provider reports no figures or nothing was measured),
+`compactedAt`/`compactStale`, `previous`
 (previous distinct measurement for `/context-diff`), `preCompaction`, `updatedAt`,
 `startedAt` (host session creation when a live `session.get` saw it; never moved
 once set) and `firstSeenAt` (the first write this plugin made for the session -
 the durable fallback for `startedAt`). Neither sort key is clobbered with null by
 a later write.
+
+### Breakdown-log calibration and deep link (B25/B24, 2.0.6)
+
+Two derived lines in the live breakdown output (both computed in
+`buildLiveLinesV2` — the log file and the final/compacted summaries; NOT the
+`/cx` panel, whose width budget cannot fit a `ses_` id; nothing new persisted):
+
+- `calibration table=... exact=... (ok | table +N.N%)` — does the printed table
+  add up to the provider-exact INPUT figure (the same `input=` the header
+  prints)? The sum of every category line INCLUDING the residual `other` vs
+  `effInput`; on a live measurement the residual is derived from the input, so
+  the line prints `(ok)` by construction — its value is catching a stale or
+  persisted breakdown whose residual belongs to a different request's input
+  (and any mis-summing regression). Not a per-category accuracy claim —
+  providers never report per-category tokens. Hidden without a breakdown.
+- `open opencode://session/<id>` — the host deep link (2.4.x, handled by the
+  Desktop app) for the session the snapshot describes. Works cross-server (a
+  different location's server), which `ctx.tabs.open` (same server, the
+  Desktop row click) cannot do.
 
 ### `preCompaction` field (B9)
 
@@ -337,6 +365,7 @@ Shape:
                     "toolSchemas": 400, "other": 200 },
     "cacheRead": null,
     "cacheWrite": null,
+    "cacheInput": null,
     "denom": 500000,
     "capturedAt": "2026-11-30T12:00:00.000Z",
     "source": "compaction-hook"
@@ -348,7 +377,11 @@ Shape:
 legacy entries without it fall back to the current window, and the pair
 (`ctx`, `denom`) is snapshotted together so a later model switch cannot
 re-base the percentage. A model switch drops a foreign `preCompaction` (the
-same rule categories follow).
+same rule categories follow). The cache trio follows the same
+togetherness rule as the top-level entry: `cacheRead`/`cacheWrite` always
+travel with `cacheInput` (the full prompt they were measured against), in
+every snapshot shape (hook, event fallback, persisted borrow) and in the
+redacted export.
 
 `categories` (B12) is the pre-compaction category split, so `/cx` can show what
 filled the window at the moment it was compacted. The primary hook derives it
