@@ -17,6 +17,10 @@ import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
 import { fmt, splitFamily, familyTail, sumCtx, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals } from "../lib/format.js"
+import { nameColorCss } from "../lib/name-color.js"
+import { categoryColorCss } from "../lib/category-color.js"
+import type { DonutItem } from "../lib/donut.js"
+import { CatDonut } from "./cat-donut"
 
 const POLL_MS = 1500
 
@@ -52,6 +56,24 @@ const CATEGORIES = [
 
 type Category = (typeof CATEGORIES)[number]
 
+// Full labels keyed by category, shared with the donut arc tooltips: a hover
+// must use the legend's wording ("Tool schemas 8%"), not the raw key.
+const CATEGORY_LABELS: Readonly<Record<string, string>> = Object.fromEntries(CATEGORIES)
+
+// One-line meanings for the in-panel help block (the essence of
+// docs/basics.md): a user must not have to leave the panel to learn what a
+// category counts. Kept short - the side region is narrow.
+const CAT_HELP: Readonly<Record<string, string>> = {
+  system: "system prompt (host + agent instructions)",
+  toolSchemas: "definitions of the tools the model can call",
+  user: "your messages, pasted code and files (tool results have their own row)",
+  assistant: "the model's visible replies",
+  reasoning: "the model's hidden thinking",
+  toolArgs: "JSON arguments sent with tool calls",
+  toolOut: "what tools returned - files, command output",
+  other: "everything not classified above",
+}
+
 // Short category labels for the compact lines under a subagent row and under
 // the family total - the same letters the TUI log uses (u/a/r/t). The narrow
 // side region cannot carry eight labelled rows per child.
@@ -68,24 +90,37 @@ const CAT_SHORT = [
 
 type CatKey = (typeof CAT_SHORT)[number][0]
 
-// "u 1.2k · a 3.4k · r 900" - only measured categories, so a session without
-// reasoning does not print a zero it never had.
-function catLine(row: Partial<Record<CatKey, number>>): string {
-  return CAT_SHORT.filter(([key]) => (row[key] || 0) > 0)
-    .map(([key, label]) => `${label} ${fmt(row[key] || 0)}`)
-    .join(" · ")
-}
-
 // The per-row category line, split into label/value pairs so the value can be
 // rendered brighter than its label: one flat string of dim text was unreadable
-// in a narrow region (the owner reported the numbers barely visible).
+// in a narrow region (the owner reported the numbers barely visible). Only
+// measured categories, so a session without reasoning does not print a zero it
+// never had. `key` rides along so the renderer can pull the category's stable
+// palette color (lib/category-color.js) - one color per category everywhere.
 function catParts(
   row: Partial<Record<CatKey, number>>,
-): ReadonlyArray<{ label: string; value: string }> {
+): ReadonlyArray<{ key: CatKey; label: string; value: string }> {
   return CAT_SHORT.filter(([key]) => (row[key] || 0) > 0).map(([key, label]) => ({
+    key,
     label,
     value: fmt(row[key] || 0),
   }))
+}
+
+// Raw (unformatted) category values for the donut math [B27]: all eight keys
+// with 0 for unmeasured ones - buildDonutSegments drops them itself, so the
+// ring and the table always see the same source list.
+function donutItems(row: Partial<Record<CatKey, number>>): DonutItem[] {
+  return CAT_SHORT.map(([key]) => ({ key, value: row[key] || 0 }))
+}
+
+// localStorage read at signal init, defensive: the desktop window may block
+// storage (and throws on access in some configurations).
+function loadCatView(): "bars" | "rings" {
+  try {
+    return localStorage.getItem("cx-desktop-cat-view") === "rings" ? "rings" : "bars"
+  } catch {
+    return "bars"
+  }
 }
 
 // The sort cycle: tree -> size -> start -> recent -> tree. Labels stay short
@@ -255,14 +290,19 @@ const styles = {
   track: {
     height: "4px",
     "border-radius": "2px",
-    background: "currentColor",
-    opacity: "0.12",
+    // Neutral track WITHOUT an opacity property: the colored fill inside must
+    // render at its own (near-full) alpha - a group alpha of 0.12 on the track
+    // crushed the category hues to an indistinguishable ~11% (review round 2,
+    // Minor 2), making the per-category bars pointless.
+    background: "rgba(128,128,128,0.12)",
     overflow: "hidden",
   },
   fill: {
     height: "4px",
     "border-radius": "2px",
-    background: "currentColor",
+    // No default background: the only call site always sets the category's
+    // palette color. A neutral fallback here would read as a working path and
+    // silently de-color a future second call site.
     opacity: "0.9",
   },
   share: {
@@ -311,6 +351,143 @@ const styles = {
     cursor: "pointer",
     "text-decoration": "underline",
     "text-underline-offset": "2px",
+  },
+  // The category section header row [B27]: a caption left, the bars/rings
+  // toggle right - one thin row in both modes so the switch never jumps.
+  catViewRow: {
+    display: "flex",
+    "justify-content": "space-between",
+    "align-items": "baseline",
+    gap: "8px",
+  },
+  catViewTitle: {
+    "font-size": "10px",
+    "font-weight": "650",
+    "letter-spacing": "0.07em",
+    "text-transform": "uppercase",
+    opacity: "0.65",
+  },
+  // Title + help toggle sit together on the left [B30]: the '?' must be found
+  // where the word "Categories" is read, not off at the view switch.
+  catViewLeft: {
+    display: "flex",
+    gap: "6px",
+    "align-items": "baseline",
+    "min-width": "0",
+  },
+  // The categories help [B30]: a '?' beside the view toggle expands the
+  // category meanings in place (the in-panel copy of docs/basics.md). Sized
+  // to be READ: the body is 12px, the side notes 10.5px - at 9-10px the
+  // primer was barely legible in the side panel.
+  helpBox: {
+    display: "flex",
+    "flex-direction": "column",
+    gap: "3px",
+    padding: "6px 0 8px",
+    "font-size": "12px",
+    "line-height": "1.5",
+  },
+  helpLine: {
+    display: "flex",
+    gap: "4px",
+  },
+  helpNote: {
+    "font-size": "10.5px",
+    opacity: "0.75",
+    "line-height": "1.45",
+  },
+  // Root donut [B27, V2 layout]: ring left, category legend right. The legend
+  // is the panel-wide palette key (every ring below reuses the same colors)
+  // and the hole carries the total and the window %.
+  donutRow: {
+    display: "flex",
+    gap: "10px",
+    "align-items": "center",
+    padding: "2px 0 6px",
+  },
+  donutLegend: {
+    display: "flex",
+    "flex-direction": "column",
+    gap: "1px",
+    "min-width": "0",
+    flex: "1",
+  },
+  legendRow: {
+    display: "grid",
+    "grid-template-columns": "8px minmax(0, 1fr) auto 32px",
+    gap: "6px",
+    "align-items": "center",
+    "font-size": "10px",
+  },
+  legendDot: {
+    width: "7px",
+    height: "7px",
+    "border-radius": "50%",
+  },
+  legendShare: {
+    "font-variant-numeric": "tabular-nums",
+    opacity: "0.6",
+    "text-align": "right",
+  },
+  donutTotal: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "13px",
+    "font-weight": "650",
+    "font-variant-numeric": "tabular-nums",
+  },
+  donutPct: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "9px",
+    opacity: "0.6",
+    "font-variant-numeric": "tabular-nums",
+  },
+  // A subagent card in the rings mode: mini ring left, existing content right.
+  subRowRings: {
+    "flex-direction": "row",
+    "align-items": "center",
+    gap: "8px",
+  },
+  // Rings cards pack into a grid - as many per row as the panel width allows
+  // (3-4 on a wide side panel; 1 on a narrow one). The tree indent is dropped
+  // here (indentation inside a grid is meaningless): depth stays readable via
+  // the L2/L3 badge and the "under <parent>" tooltip, and collapsing a parent
+  // still hides its descendants from the list. The bars view keeps the tree.
+  // 200px is the practical floor: ring 48 + a ~125px text column, enough for
+  // the agent name + share row, a full model line and the two short time
+  // labels. On a wide panel this gives 3-4 per row (a 5th column would starve
+  // the text), on a narrow one 1.
+  subGrid: {
+    display: "grid",
+    "grid-template-columns": "repeat(auto-fill, minmax(200px, 1fr))",
+    gap: "4px 6px",
+    "align-items": "start",
+  },
+  // The bars view keeps the plain column stack it always had (the section's
+  // own 3px gap used to come from the parent; the grid wrapper needs its own).
+  subList: {
+    display: "flex",
+    "flex-direction": "column",
+    gap: "3px",
+  },
+  subRingBox: {
+    "flex-shrink": "0",
+    cursor: "inherit",
+  },
+  // Mini ring center [B27, V2 layout]: the session's own total in the hole.
+  // The ctx cell below still prints the window share (and the full ctx in the
+  // bars view), so the ring itself carries no extra label.
+  subRingTotal: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "9px",
+    "font-weight": "650",
+    "font-variant-numeric": "tabular-nums",
+  },
+  subBody: {
+    display: "flex",
+    "flex-direction": "column",
+    gap: "2px",
+    "min-width": "0",
+    flex: "1",
   },
   sub: {
     display: "flex",
@@ -375,7 +552,10 @@ const styles = {
     "box-sizing": "border-box",
   },
   catLabel: {
-    opacity: "0.6",
+    // No dim opacity: both call sites render this label in a palette color at
+    // full strength (a tint under alpha was the B29 review's Major 1). The
+    // per-site opacity: 1 overrides stay as a pin in case a dim value ever
+    // returns here.
     "font-size": "9.5px",
     "text-transform": "uppercase",
   },
@@ -390,6 +570,48 @@ const styles = {
     "font-size": "10px",
     opacity: "0.55",
     "font-variant-numeric": "tabular-nums",
+  },
+  // Rings cards put start/last on their own line: spread them across the full
+  // card width (the bars view keeps them grouped left, as before).
+  subTimesRings: {
+    "justify-content": "space-between",
+  },
+  // ...and stack them when the grid track is narrow: two 10-char labels on one
+  // 110px line would both ellipsis into "s 14:3...", so rings stacks the two
+  // 10px lines instead (full HH:MM:SS stays readable).
+  subTimesRingsStack: {
+    "flex-direction": "column",
+    gap: "0",
+    "line-height": "1.35",
+  },
+  // The rings model line: full width under the name row. Model IDs are long
+  // and dashy, so the line WRAPS on hyphens/anywhere instead of ellipsis - the
+  // owner's live panel showed "claude-sonn…" as useless.
+  subModelRings: {
+    "min-width": "0",
+    "white-space": "normal",
+    "overflow-wrap": "anywhere",
+    "line-height": "1.3",
+  },
+  // [B27] Depth on a rings card, printed (not just a tooltip): "under <parent>"
+  // is the one cue a grid layout has left once the tree indent is gone.
+  subUnder: {
+    "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "font-size": "9.5px",
+    opacity: "0.6",
+    "min-width": "0",
+    overflow: "hidden",
+    "text-overflow": "ellipsis",
+    "white-space": "nowrap",
+    cursor: "pointer",
+  },
+  // Each time span can shrink instead of clipping on deep indents: ellipsis
+  // beats a right-edge overflow clipped by the panel.
+  timeSpan: {
+    "min-width": "0",
+    overflow: "hidden",
+    "text-overflow": "ellipsis",
+    "white-space": "nowrap",
   },
   caret: {
     display: "inline-block",
@@ -416,12 +638,17 @@ const styles = {
   subModel: {
     "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
     "font-size": "10px",
-    opacity: "0.55",
+    // No dim opacity here: the model span in a subagent row overrides the
+    // color anyway, and an alpha stacked under a tint pushed it below
+    // readable contrast on a light theme (review round 1, Major 1).
   },
   subCats: {
     "font-family": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
     "font-size": "10px",
-    opacity: "0.5",
+    // No group opacity here: opacity on an ancestor composites over everything
+    // inside and CANNOT be undone by opacity:1 on the colored chips - a tint
+    // under group alpha was exactly the review's Major 1 (round B29). The
+    // secondary look comes from dimming the caption span, per element.
     "letter-spacing": "0.02em",
     "font-variant-numeric": "tabular-nums",
     overflow: "hidden",
@@ -478,6 +705,53 @@ export function ContextPanel(props: { session: MountedSession }) {
   // across session switches: the chosen order is a user preference, while
   // `expanded` is per-session and resets on switch.
   const [sortMode, setSortMode] = createSignal<SortMode>("tree")
+
+  // Bars table (as always) vs context rings [B27]. Persisted to localStorage
+  // when the window allows it; a blocked storage must not break the panel -
+  // the choice then just lives for the window's lifetime.
+  const [catView, setCatView] = createSignal<"bars" | "rings">(loadCatView())
+  // In-panel categories help [B30]: one click from the Categories header.
+  const [helpOpen, setHelpOpen] = createSignal(false)
+  const flipCatView = () => {
+    const next = catView() === "bars" ? "rings" : "bars"
+    setCatView(next)
+    try {
+      localStorage.setItem("cx-desktop-cat-view", next)
+    } catch {
+      /* storage blocked - in-memory choice only */
+    }
+  }
+
+  // [B27] Rings depth cues. Clicking "under X" must not bubble to the card's
+  // openSession: it jumps to that parent's card in this same grid (everything
+  // is already listed here - no extra tab). If the target sits past the page
+  // cap (a non-tree sort can place a child before its parent), the jump lifts
+  // the cap to "show all" first and retries on the next frame; a short flash
+  // marks the landing card, since dozens of same-named agents make a plain
+  // scroll ambiguous.
+  const [flashID, setFlashID] = createSignal("")
+  let flashTimer = 0
+  const flashCard = (id: string) => {
+    setFlashID(id)
+    window.clearTimeout(flashTimer)
+    flashTimer = window.setTimeout(() => setFlashID((cur) => (cur === id ? "" : cur)), 1400)
+  }
+  const jumpToCard = (id: string) => {
+    const found = document.getElementById(`cx-card-${id}`)
+    if (found) {
+      found.scrollIntoView({ block: "center", behavior: "smooth" })
+      flashCard(id)
+      return
+    }
+    if (expanded()) return
+    setExpanded(true)
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`cx-card-${id}`)
+      if (!target) return
+      target.scrollIntoView({ block: "center", behavior: "smooth" })
+      flashCard(id)
+    })
+  }
 
   // Keyed on the stable session key, not on the MountedSession object: the host
   // replaces that object (same `key`/`id`) when the session is routed, moved or
@@ -548,10 +822,16 @@ export function ContextPanel(props: { session: MountedSession }) {
   // Page size for "Show N more": at least 1, so a cap of 0 (hide every child
   // row by default) still makes the button advance instead of doing nothing.
   const pageSize = createMemo(() => Math.max(1, maxRows()))
+  // The rings grid packs 3-4 cards per visual row, so the same 20-row cap
+  // leaves a tall family's grandchildren below the fold (the owner read that
+  // as "subagents of subagents are missing"). The rings view therefore shows
+  // three pages up front; "Show N more" then adds the same 3x page. The bars
+  // view keeps the server's cap untouched.
+  const ringsPageFactor = 3
   const visibleLimit = createMemo(() =>
     expanded()
       ? Number.MAX_SAFE_INTEGER
-      : maxRows() + extraPages() * pageSize(),
+      : (maxRows() + extraPages() * pageSize()) * (catView() === "rings" ? ringsPageFactor : 1),
   )
   const list = createMemo(() => {
     const limit = visibleLimit()
@@ -660,7 +940,7 @@ export function ContextPanel(props: { session: MountedSession }) {
   // DESCENDANTS only (the root's own categories are already the eight rows
   // above). rows() holds every measured member (the display cap only trims the
   // list), so the sum covers every descendant.
-  const familyCats = createMemo(() => {
+  const familyCatParts = createMemo(() => {
     const totals: Record<CatKey, number> = {
       system: 0,
       toolSchemas: 0,
@@ -676,7 +956,7 @@ export function ContextPanel(props: { session: MountedSession }) {
         totals[key] += row[key] || 0
       }
     }
-    return catLine(totals)
+    return catParts(totals)
   })
 
   // Open a subagent's own session tab, as clicking it in the session list does.
@@ -731,7 +1011,10 @@ export function ContextPanel(props: { session: MountedSession }) {
           {(row) => (
             <>
               <div style={styles.header}>
-                <span style={styles.model} title={modelLabel(row())}>
+                <span
+                  style={{ ...styles.model, color: nameColorCss(row().modelID, "model") }}
+                  title={modelLabel(row())}
+                >
                   {row().modelID || "unknown model"}
                 </span>
                 <span style={styles.total}>
@@ -742,28 +1025,131 @@ export function ContextPanel(props: { session: MountedSession }) {
                 </span>
               </div>
 
-              <div style={styles.section}>
-                <For each={visibleCategories(row())}>
-                  {(category) => (
-                    <div style={styles.row}>
-                      <span style={styles.label}>{category[1]}</span>
-                      <span style={styles.value}>{fmt(row()[category[0]])}</span>
-                      <span style={styles.track}>
-                        <span
-                          style={{
-                            ...styles.fill,
-                            display: "block",
-                            width: barWidth(row()[category[0]]),
-                          }}
-                        />
-                      </span>
-                      <span style={styles.share}>
-                        {percent(row()[category[0]], row().ctx)}
-                      </span>
-                    </div>
-                  )}
-                </For>
+              <div style={styles.catViewRow}>
+                <span style={styles.catViewLeft}>
+                  <span style={styles.catViewTitle}>Categories</span>
+                  <span
+                    style={styles.toggle}
+                    role="button"
+                    tabindex={0}
+                    aria-expanded={helpOpen()}
+                    title="What do the categories mean?"
+                    on:click={() => setHelpOpen(!helpOpen())}
+                    on:keydown={(event: KeyboardEvent) =>
+                      activate(event, () => setHelpOpen(!helpOpen()))
+                    }
+                  >
+                    ?
+                  </span>
+                </span>
+                <span
+                  style={styles.toggle}
+                  role="button"
+                  tabindex={0}
+                  title={
+                    catView() === "bars"
+                      ? "Switch to context rings (donut per session)"
+                      : "Switch to the bars table"
+                  }
+                  on:click={flipCatView}
+                  on:keydown={(event: KeyboardEvent) => activate(event, flipCatView)}
+                >
+                  {catView() === "bars" ? "○ rings" : "▮ bars"}
+                </span>
               </div>
+              <Show when={helpOpen()}>
+                {/* [B30] The in-panel copy of docs/basics.md: categories
+                    explained where they are read, no trip to the repo. */}
+                <div style={styles.helpBox}>
+                  <div style={styles.helpLine}>
+                    <span style={styles.helpNote}>Estimates (~4 chars/token latin; Cyrillic ~2.5), measured before every model request.</span>
+                  </div>
+                  <For each={CATEGORIES}>
+                    {([key, label]) => (
+                      <div style={styles.helpLine}>
+                        <span style={{ color: categoryColorCss(key), opacity: 1 }}>{label}</span>
+                        <span> - {CAT_HELP[key]}</span>
+                      </div>
+                    )}
+                  </For>
+                  <div style={styles.helpLine}>
+                    <span style={styles.helpNote}>Window % is usable: the limit minus the output reserve.</span>
+                  </div>
+                </div>
+              </Show>
+              <Show when={catView() === "rings"}>
+                {/* [B27, V2 layout] Ring left, legend right: one shared
+                    palette key for every ring below, values and shares beside
+                    the arcs. The hole carries this session's total and its
+                    share of the window; the full text rows stay in the bars
+                    view. */}
+                <div style={styles.donutRow}>
+                  <CatDonut
+                    items={donutItems(row())}
+                    size={104}
+                    stroke={12}
+                    label={`context breakdown, total ${fmt(row().ctx)}`}
+                    labels={CATEGORY_LABELS}
+                    center={
+                      <>
+                        <span style={styles.donutTotal}>{fmt(row().ctx)}</span>
+                        <Show when={row().usable > 0}>
+                          <span style={styles.donutPct}>{percent(row().ctx, row().usable)} of window</span>
+                        </Show>
+                        <Show when={!CAT_SHORT.some(([k]) => (row()[k] || 0) > 0)}>
+                          <span style={styles.donutPct}>no data yet</span>
+                        </Show>
+                      </>
+                    }
+                  />
+                  <div style={styles.donutLegend}>
+                    <For each={visibleCategories(row())}>
+                      {(category) => (
+                        <div style={styles.legendRow}>
+                          <span
+                            style={{ ...styles.legendDot, background: categoryColorCss(category[0]) }}
+                            title={category[1]}
+                          />
+                          <span
+                            style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+                            title={category[1]}
+                          >
+                            {category[1]}
+                          </span>
+                          <span style={styles.value}>{fmt(row()[category[0]])}</span>
+                          <span style={styles.legendShare}>{percent(row()[category[0]], row().ctx)}</span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+              <Show when={catView() === "bars"}>
+                <div style={styles.section}>
+                  <For each={visibleCategories(row())}>
+                    {(category) => (
+                      <div style={styles.row}>
+                        {/* The colored label carries the category identity at full opacity - a tint under dim alpha was the exact contrast bug the review caught in the name colors, not repeated here. */}
+                        <span style={{ ...styles.label, opacity: 1, color: categoryColorCss(category[0]) }}>{category[1]}</span>
+                        <span style={styles.value}>{fmt(row()[category[0]])}</span>
+                        <span style={styles.track}>
+                          <span
+                            style={{
+                              ...styles.fill,
+                              display: "block",
+                              width: barWidth(row()[category[0]]),
+                              background: categoryColorCss(category[0]),
+                            }}
+                          />
+                        </span>
+                        <span style={styles.share}>
+                          {percent(row()[category[0]], row().ctx)}
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
 
               <div style={styles.meta}>
                 <span>{timeOnly(row().updatedAt)}</span>
@@ -837,18 +1223,39 @@ export function ContextPanel(props: { session: MountedSession }) {
                       {sortLabel(sortMode())}
                     </span>
                   </div>
-                  <Show when={familyCats()}>
+                  <Show when={familyCatParts().length > 0}>
                     <div style={styles.subCats} title="Category totals across every descendant session">
-                      Family cats {familyCats()}
+                      <span style={{ opacity: 0.5 }}>Family cats</span>
+                      <div style={styles.subCatsLine}>
+                        <For each={familyCatParts()}>
+                          {(part) => (
+                            <span style={styles.catPair}>
+                              <span style={{ ...styles.catLabel, opacity: 1, color: categoryColorCss(part.key) }}>{part.label}</span>
+                              <span style={styles.catValue}>{part.value}</span>
+                            </span>
+                          )}
+                        </For>
+                      </div>
                     </div>
                   </Show>
                   <div style={styles.section}>
+                  <div style={catView() === "rings" ? styles.subGrid : styles.subList}>
                   <For each={list().shown}>
                     {(child) => (
                       <div
+                        id={`cx-card-${child.sessionID}`}
                         style={{
                           ...styles.subRow,
-                          "padding-left": `${7 + Math.max(0, depthOf(child.sessionID) - 1) * 14}px`,
+                          ...(catView() === "rings" ? styles.subRowRings : null),
+                          ...(catView() === "bars"
+                            ? { "padding-left": `${7 + Math.max(0, depthOf(child.sessionID) - 1) * 14}px` }
+                            : null),
+                          // The landing card of an "under X" jump flashes for
+                          // ~1.4s so the user can see WHICH of the dozen
+                          // same-named agents they landed on.
+                          ...(flashID() === child.sessionID
+                            ? { outline: "2px solid rgba(110,160,255,0.95)", "outline-offset": "1px" }
+                            : null),
                         }}
                         role="button"
                         tabindex={0}
@@ -858,6 +1265,31 @@ export function ContextPanel(props: { session: MountedSession }) {
                           activate(event, () => openSession(child))
                         }
                       >
+                        <Show when={catView() === "rings"}>
+                          {/* [B27, V2 layout] One ring per subagent: the
+                              session's total sits in the hole, the card's two
+                              lines carry name/model/ctx% and the start/last
+                              times (the family line and category chips stay
+                              in the bars view). The tooltip still carries the
+                              exact per-category numbers on hover. */}
+                          <div
+                            style={styles.subRingBox}
+                            title={
+                              catParts(child).map((p) => `${p.label} ${p.value}`).join(" · ") ||
+                              "no measured categories yet"
+                            }
+                          >
+                            <CatDonut
+                              items={donutItems(child)}
+                              size={48}
+                              stroke={6}
+                              label={`${child.agent || "sub"} context breakdown`}
+                              labels={CATEGORY_LABELS}
+                              center={<span style={styles.subRingTotal}>{fmt(child.ctx)}</span>}
+                            />
+                          </div>
+                        </Show>
+                        <div style={styles.subBody}>
                         <div style={styles.sub}>
                           <span style={styles.subName} title={modelLabel(child)}>
                             <Show when={childCountOf(child.sessionID) > 0}>
@@ -884,16 +1316,31 @@ export function ContextPanel(props: { session: MountedSession }) {
                                 {isCollapsed(child.sessionID) ? "▸" : "▾"}
                               </span>
                             </Show>
-                            <Show when={depthOf(child.sessionID) >= 2}>
+                            <Show when={catView() === "bars" && depthOf(child.sessionID) >= 2}>
                               <span style={styles.depth}>L{depthOf(child.sessionID)}</span>
                             </Show>
-                            {child.agent || "sub"}
-                            <Show when={child.modelID && child.modelID !== (root()?.modelID ?? "")}>
-                              <span style={styles.subModel}> · {child.modelID}</span>
+                            <span style={{ color: nameColorCss(child.agent, "agent") }}>
+                              {child.agent || "sub"}
+                            </span>
+                            <Show when={catView() === "bars" && child.modelID && child.modelID !== (root()?.modelID ?? "")}>
+                              {/* The bars view dedupes against the header. The
+                                  rings view prints the model on its own line
+                                  (the root's model is not in a card there),
+                                  so it is never hidden. The tint carries the
+                                  distinction, not the dim opacity: the colored
+                                  model span must not inherit subModel's 0.55
+                                  alpha, which would push the hsl tint below
+                                  readable contrast on a light theme. */}
+                              <span style={{ ...styles.subModel, opacity: 1, color: nameColorCss(child.modelID, "model") }}> · {child.modelID}</span>
                             </Show>
                           </span>
                           <span style={styles.subValue}>
-                            {fmt(child.ctx)}
+                            {/* In the rings view the total already sits in the
+                                hole: the cell keeps only the window share. The
+                                bars view prints both, as before. */}
+                            <Show when={catView() === "bars" || !(child.usable > 0)}>
+                              {fmt(child.ctx)}
+                            </Show>
                             <Show when={child.usable > 0}>
                               <span style={styles.subPercent}>
                                 {" "}
@@ -902,6 +1349,46 @@ export function ContextPanel(props: { session: MountedSession }) {
                             </Show>
                           </span>
                         </div>
+                        <Show when={catView() === "rings" && child.modelID}>
+                          {/* Rings-only model line: the card is narrow (180px
+                              grid track), so the model gets a full-width row of
+                              its own instead of fighting the agent name for
+                              the first line. Ellipsis + title keep the whole
+                              provider/model reachable. */}
+                          <span
+                            style={{ ...styles.subModel, opacity: 1, color: nameColorCss(child.modelID, "model"), ...styles.subModelRings }}
+                            title={modelLabel(child)}
+                          >
+                            {child.modelID}
+                          </span>
+                        </Show>
+                        <Show when={catView() === "rings" && depthOf(child.sessionID) >= 2 && child.parentID !== "" && child.parentID !== (root()?.sessionID ?? "")}>
+                          {/* [B27] The grid has no indent, so the parent link
+                              is spelled out on the card itself (the tooltip
+                              alone was too easy to miss). Clicking it must NOT
+                              bubble to the card's openSession: it jumps to the
+                              parent's card in this same grid instead - all the
+                              family is already listed here, no extra tab. */}
+                          <span
+                            style={styles.subUnder}
+                            role="button"
+                            tabindex={0}
+                            title={`Jump to the ${parentLabel(child)} card (everything under it is already listed here)`}
+                            on:click={(event: MouseEvent) => {
+                              event.stopPropagation()
+                              jumpToCard(child.parentID)
+                            }}
+                            on:keydown={(event: KeyboardEvent) => {
+                              if (event.key !== "Enter" && event.key !== " ") return
+                              event.preventDefault()
+                              event.stopPropagation()
+                              jumpToCard(child.parentID)
+                            }}
+                          >
+                            ↳ under {parentLabel(child)}
+                          </span>
+                        </Show>
+                        <Show when={catView() === "bars"}>
                         <Show when={subtreeOf(child.sessionID) && (subtreeOf(child.sessionID)?.sessions ?? 0) > 1}>
                           <div
                             style={styles.subFamily}
@@ -916,20 +1403,35 @@ export function ContextPanel(props: { session: MountedSession }) {
                             <For each={catParts(child)}>
                               {(part) => (
                                 <span style={styles.catPair}>
-                                  <span style={styles.catLabel}>{part.label}</span>
+                                  <span style={{ ...styles.catLabel, opacity: 1, color: categoryColorCss(part.key) }}>{part.label}</span>
                                   <span style={styles.catValue}>{part.value}</span>
                                 </span>
                               )}
                             </For>
                           </div>
                         </Show>
-                        <div style={styles.subTimes}>
-                          <span>start {timeOnly(child.startedAt)}</span>
-                          <span>last {timeOnly(child.updatedAt)}</span>
+                        </Show>
+                        <div style={{ ...styles.subTimes, ...(catView() === "rings" ? { ...styles.subTimesRings, ...styles.subTimesRingsStack } : null) }}>
+                          {/* Entries written before 2.0.4 carry no startedAt/firstSeenAt and are only re-stamped when that session is measured again - old subagent sessions never are. A tilde marks the honest fallback: last activity, not a known start (the report must not invent a first-write time it does not have). Rendered in BOTH views: the time sorts work in both, so their keys stay visible. Rings cards use the one-letter labels (s/l) so the full HH:MM:SS fits the narrow grid track; both spans carry a full-value title, so an ellipsis in a very narrow card never hides the time. */}
+                          <span
+                            style={styles.timeSpan}
+                            title={
+                              child.startedAt
+                                ? `start ${timeOnly(child.startedAt)}`
+                                : `start ~${timeOnly(child.updatedAt)} (no first-write stamp - entry written by an older plugin build; showing last activity instead)`
+                            }
+                          >
+                            {catView() === "rings" ? "s" : "start"} {child.startedAt ? timeOnly(child.startedAt) : `~${timeOnly(child.updatedAt)}`}
+                          </span>
+                          <span style={styles.timeSpan} title={`last ${timeOnly(child.updatedAt)}`}>
+                            {catView() === "rings" ? "l" : "last"} {timeOnly(child.updatedAt)}
+                          </span>
+                        </div>
                         </div>
                       </div>
                     )}
                   </For>
+                  </div>
                   <Show when={visibility().hidden > 0}>
                     <div style={styles.subMore}>
                       <span style={styles.subName}>

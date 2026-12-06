@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T76b, T57l (184 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T80, T57l (188 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -114,9 +114,14 @@ declaredFiles.forEach((f) => {
       // Allowlist, not an open wildcard: docs/ ships byte-for-byte to npm, so
       // a stray draft/log/env file must fail the gate instead of riding along.
       // Images are (future) screenshots; `internals.md` is the shipped
-      // host-notes doc. The v1-era README screenshot was removed in 2.0.6
-      // (replaced by an inline text sample in the README itself).
-      if (!/\.(png|jpe?g|gif|webp|svg)$/i.test(ent.name) && ent.name !== "internals.md") {
+      // host-notes doc; `basics.md` is the shipped user primer. The v1-era
+      // README screenshot was removed in 2.0.6 (replaced by an inline text
+      // sample in the README itself).
+      if (
+        !/\.(png|jpe?g|gif|webp|svg)$/i.test(ent.name) &&
+        ent.name !== "internals.md" &&
+        ent.name !== "basics.md"
+      ) {
         fatal(`unexpected non-image file in docs/: ${ent.name}`);
       }
       fileMembers.add(`docs/${ent.name}`);
@@ -2485,6 +2490,283 @@ check("T76b ingestStepTokens: 2.4.5 wire shape -> full prompt figures", () => {
     tokens: { input: 500, output: 10, cache: { read: NaN, write: -5 } },
   });
   assert(junk.cacheRead === null && junk.cacheWrite === null && junk.fullInput === 500, `NaN/negative cache sanitised: ${JSON.stringify(junk)}`);
+});
+
+// T77 (B28, 2.0.7) - stable name->color hashing for the Desktop panel: the
+// same agent/model name always renders the same color (deterministic FNV-1a +
+// golden angle, NO stored state), agent and model hash in separate salted
+// spaces and render in different s/l bands, and missing names get a neutral
+// gray. Pins the exact vectors so an accidental algorithm change (a new salt,
+// a different angle) fails loudly instead of silently recoloring every user's
+// panel after an upgrade.
+const ncModT77 = await import(
+  pathToFileURL(join(repoRoot, "lib", "name-color.js")).href
+);
+check("T77 nameColorCss: deterministic per (name, kind), separated spaces", () => {
+  // Determinism: same inputs, same css - across calls and after a cache clear.
+  const first = ncModT77.nameColorCss("build", "agent");
+  assert(first === ncModT77.nameColorCss("build", "agent"), "repeat call is stable");
+  ncModT77.clearNameColorCacheForTests();
+  assert(ncModT77.nameColorCss("build", "agent") === first, "recomputed after a cache clear is identical");
+  // Pinned vectors (FNV-1a + golden angle + kind bands): a silent algorithm
+  // change would recolor every name in every user's panel. Hue is pinned
+  // exactly; the band's saturation is pinned (the "agents saturated / models
+  // muted" contract) but lightness is matched with a regex, so a pure
+  // contrast tweak of the bands must not break the algorithmic pin.
+  assert(Math.abs(ncModT77.nameHue("build", "agent") - 41.256) < 0.001, `agent hue pinned, got ${ncModT77.nameHue("build", "agent")}`);
+  assert(Math.abs(ncModT77.nameHue("build", "model") - 136.536) < 0.001, `model hue pinned, got ${ncModT77.nameHue("build", "model")}`);
+  assert(/^hsl\(41\.3, 68%, \d+(?:\.\d+)?%\)$/.test(first), `agent css pin (hue + s), got ${first}`);
+  const modelCss = ncModT77.nameColorCss("build", "model");
+  assert(/^hsl\(136\.5, 45%, \d+(?:\.\d+)?%\)$/.test(modelCss), `model css pin (hue + s), got ${modelCss}`);
+  // Separate hash spaces: an agent and a model sharing a name never share a
+  // hue (the kind is part of the hashed string).
+  assert(ncModT77.nameHue("build", "agent") !== ncModT77.nameHue("build", "model"), "kinds never collide on one name");
+  // Hue is always a valid degree.
+  const h = ncModT77.nameHue("some-agent", "agent");
+  assert(h >= 0 && h < 360 && Number.isFinite(h), `hue in [0,360): ${h}`);
+  // Missing names -> neutral gray in the kind's own lightness band (an
+  // unnamed row must not inherit a hue a real name could also carry).
+  // nameHue() itself must return null (not a valid-looking hue) for them.
+  assert(ncModT77.nameHue("", "agent") === null && ncModT77.nameHue(undefined, "model") === null, "nameHue: missing name -> null");
+  assert(/^hsl\(0, 0%, \d+(?:\.\d+)?%\)$/.test(ncModT77.nameColorCss(undefined, "agent")), `undefined agent -> gray, got ${ncModT77.nameColorCss(undefined, "agent")}`);
+  assert(/^hsl\(0, 0%, \d+(?:\.\d+)?%\)$/.test(ncModT77.nameColorCss("", "model")), `empty model -> gray, got ${ncModT77.nameColorCss("", "model")}`);
+  assert(ncModT77.nameColorCss(null, "agent") === ncModT77.nameColorCss(undefined, "agent"), "null and undefined agree");
+  // An unknown kind falls back to the agent's s/l BAND (never crashes the
+  // panel render; callers pass literals today). The hue is still derived from
+  // the kind string it was given - the fallback is about the band, not about
+  // pretending the kind was "agent".
+  const unknown = ncModT77.nameColorCss("build", "zzz");
+  assert(/^hsl\([\d.]+, 68%, \d+(?:\.\d+)?%\)$/.test(unknown), `unknown kind -> agent band (s=68), got ${unknown}`);
+  assert(unknown !== first, "unknown kind keeps its own hue inside the agent band");
+  // Spread: 40 arbitrary names must not clump - at least 10 distinct 15-degree
+  // buckets (measured: 15). Deterministic given the fixed name list.
+  const buckets = new Set();
+  for (let i = 0; i < 40; i++) buckets.add(Math.floor(ncModT77.nameHue(`e${i}`, "agent") / 15));
+  assert(buckets.size >= 10, `hue spread across 40 names: ${buckets.size} buckets`);
+});
+
+// T78 (B29, 2.0.7) - fixed per-category palette for the Desktop panel: one
+// category = one color everywhere (root table, subagent chips, family line).
+// The set is closed, so unlike T77 there is no hash - the palette is
+// hand-picked, and the pins below protect the exact chosen values: a tweak
+// here is a conscious re-color of every user's panel and should fail loudly
+// (this pin is intentionally stricter than T77's hue-only pin - there is no
+// algorithm to protect separately, the values ARE the design).
+const ccModT78 = await import(
+  pathToFileURL(join(repoRoot, "lib", "category-color.js")).href
+);
+check("T78 categoryColorCss: palette pinned, hues spaced, gray fallback", () => {
+  const CATS = ["system", "toolSchemas", "user", "assistant", "reasoning", "toolArgs", "toolOut", "other"];
+  const PINNED = {
+    user: "hsl(210, 60%, 62%)",
+    assistant: "hsl(140, 50%, 60%)",
+    reasoning: "hsl(275, 50%, 64%)",
+    toolArgs: "hsl(25, 65%, 58%)",
+    toolOut: "hsl(175, 50%, 60%)",
+    system: "hsl(330, 45%, 62%)",
+    toolSchemas: "hsl(90, 40%, 62%)",
+    other: "hsl(0, 0%, 58%)",
+  };
+  const css = {};
+  for (const c of CATS) {
+    css[c] = ccModT78.categoryColorCss(c);
+    assert(css[c] === PINNED[c], `${c} pinned, got ${css[c]}`);
+  }
+  // Eight categories -> eight distinct colors (no accidental collision).
+  assert(new Set(Object.values(css)).size === 8, `8 distinct palette colors, got ${new Set(Object.values(css)).size}`);
+  // The seven chromatic hues stay >= 30 degrees apart (wrap-aware), so the
+  // palette never asks the eye to separate neighbors a hash could have picked.
+  // Hue is parsed from the MODULE's css values (not from the PINNED table):
+  // the check must guard the palette itself, not a second copy of it.
+  const hueOf = (c) => {
+    const m = css[c].match(/^hsl\((\d+(?:\.\d+)?), /);
+    if (!m) throw new Error(`unparseable css for ${c}: ${css[c]}`);
+    return parseFloat(m[1]);
+  };
+  const chroma = CATS.filter((c) => c !== "other");
+  for (let i = 0; i < chroma.length; i++) {
+    for (let j = i + 1; j < chroma.length; j++) {
+      const d = Math.abs(hueOf(chroma[i]) - hueOf(chroma[j]));
+      const dist = Math.min(d, 360 - d);
+      assert(dist >= 30, `hue gap ${chroma[i]}/${chroma[j]} = ${dist} < 30`);
+    }
+  }
+  // Unknown/missing keys degrade to the neutral gray of `other` - a future
+  // host category must render readable, never a wrong hue.
+  assert(ccModT78.categoryColorCss("nope") === PINNED.other, "unknown -> other gray");
+  assert(ccModT78.categoryColorCss(undefined) === PINNED.other, "undefined -> other gray");
+  assert(/^hsl\(0, 0%, \d+(?:\.\d+)?%\)$/.test(ccModT78.categoryColorCss(null)), `null -> gray, got ${ccModT78.categoryColorCss(null)}`);
+  // Determinism holds across a cache clear (T77's re-determinism contract).
+  const first = ccModT78.categoryColorCss("user");
+  ccModT78.clearCategoryColorCacheForTests();
+  assert(ccModT78.categoryColorCss("user") === first, "stable after cache clear");
+});
+
+// T79 (B27, 2.0.7) - donut segment math behind the Desktop context rings: the
+// ring is a picture of the SAME eight category numbers the table shows, so
+// the math must be a lossless, order-stable, gap-aware turn-to-fractions
+// mapping with honest edges (no data -> no segments; a lone category owns the
+// full circle with NO gap - a gap on a single full ring reads as a bug).
+const dmModT79 = await import(pathToFileURL(join(repoRoot, "lib", "donut.js")).href);
+check("T79 buildDonutSegments: fractions, order, gap edges, hostile input", () => {
+
+  // Fractions follow the input order and sum to exactly 1 (last end == 1).
+  const segs = dmModT79.buildDonutSegments([
+    { key: "user", value: 50 },
+    { key: "assistant", value: 30 },
+    { key: "reasoning", value: 20 },
+  ]);
+  assert(segs.length === 3, `3 segments, got ${segs.length}`);
+  assert(
+    segs.map((s) => s.key).join(",") === "user,assistant,reasoning",
+    "input order preserved",
+  );
+  const fracs = segs.map((s) => s.frac);
+  assert(
+    Math.abs(fracs[0] - 0.5) < 1e-12 && Math.abs(fracs[1] - 0.3) < 1e-12 && Math.abs(fracs[2] - 0.2) < 1e-12,
+    `fractions 0.5/0.3/0.2, got ${fracs.join("/")}`,
+  );
+  const last = segs[segs.length - 1];
+  assert(Math.abs(last.start + last.frac - 1) < 1e-12, "arcs tile the full ring");
+  // Gaps: n-1 boundaries, each arc shrinks by the gap; arcs never overlap and
+  // never go negative even for slivers.
+  const withGap = dmModT79.buildDonutSegments([
+    { key: "a", value: 1 },
+    { key: "b", value: 1 },
+    { key: "c", value: 1 },
+    { key: "d", value: 1 },
+  ]);
+  assert(withGap.every((s) => s.arc >= 0 && s.arc <= s.frac), "arc in [0, frac]");
+  const gap = withGap[0].frac - withGap[0].arc;
+  assert(gap > 0 && Math.abs(gap - 0.015) < 1e-12, `default gap 0.015, got ${gap}`);
+  // A lone segment owns the FULL circle with no gap.
+  const lone = dmModT79.buildDonutSegments([{ key: "user", value: 999 }]);
+  assert(lone.length === 1 && lone[0].frac === 1 && lone[0].arc === 1, "single category = full ring, no gap");
+  // Hostile values (NaN, negative, zero, missing key) are dropped, not clamped
+  // into fake arcs; nothing measurable -> NO segments at all.
+  const hostile = dmModT79.buildDonutSegments([
+    { key: "user", value: Number.NaN },
+    { key: "assistant", value: -5 },
+    { key: "reasoning", value: 0 },
+    { key: "toolArgs", value: 40 },
+  ]);
+  assert(hostile.length === 1 && hostile[0].key === "toolArgs" && hostile[0].frac === 1, "only the measurable value survives");
+  assert(dmModT79.buildDonutSegments([{ key: "user", value: 0 }]).length === 0, "all-zero -> no segments");
+  assert(dmModT79.buildDonutSegments([]).length === 0, "empty input -> no segments");
+  assert(dmModT79.buildDonutSegments("nope").length === 0, "non-array -> no segments");
+  assert(dmModT79.buildDonutSegments(null).length === 0, "null -> no segments");
+  // The gap never eats the ring: with the default gap, n arcs + n gaps <= 1.
+  const eight = dmModT79.buildDonutSegments(
+    ["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => ({ key: k, value: 1 })),
+  );
+  const totalArc = eight.reduce((acc, s) => acc + s.arc, 0) + eight.length * (eight[0].frac - eight[0].arc);
+  assert(Math.abs(totalArc - 1) < 1e-9, `arcs + gaps tile the ring, got ${totalArc}`);
+  // An oversized gapFrac is clamped so 8 gaps can never exceed the ring.
+  const bigGap = dmModT79.buildDonutSegments(
+    ["a", "b", "c", "d", "e", "f", "g", "h"].map((k) => ({ key: k, value: 1 })),
+    { gapFrac: 0.4 },
+  );
+  assert(bigGap.every((s) => s.arc >= 0), "clamped gap keeps arcs non-negative");
+  // The clamp pin: beyond 1/(2n) the gap is capped at EXACTLY 1/(2n).
+  const clamped = dmModT79.buildDonutSegments(
+    ["a", "b", "c", "d"].map((k) => ({ key: k, value: 1 })),
+    { gapFrac: 0.4 },
+  );
+  const clampedGap = clamped[0].frac - clamped[0].arc;
+  assert(Math.abs(clampedGap - 1 / 8) < 1e-12, `gap clamped to 1/(2n) = 0.125, got ${clampedGap}`);
+  // A sliver smaller than the gap collapses to arc 0 (the component draws it
+  // as a sub-pixel nothing) - the documented edge behind Math.max(0.0001, .).
+  const sliver = dmModT79.buildDonutSegments(
+    Array.from({ length: 8 }, (_, i) => ({ key: `k${i}`, value: i === 0 ? 0.00001 : 1 })),
+  );
+  assert(sliver[0].arc === 0, `sliver (frac < gap) collapses to arc 0, got ${sliver[0].arc}`);
+  assert(sliver.slice(1).every((s) => s.arc > 0), "the other segments keep drawable arcs");
+  // Pure: same input, same output.
+  const again = dmModT79.buildDonutSegments([
+    { key: "user", value: 50 },
+    { key: "assistant", value: 30 },
+    { key: "reasoning", value: 20 },
+  ]);
+  assert(JSON.stringify(again) === JSON.stringify(segs), "pure function, stable output");
+});
+
+// T80 (B27 follow-up, 2.0.7) - the startedAt enrichment branch in
+// collectSessionReport: a session measured by ANOTHER instance carries no
+// startedAt, and without this branch the Desktop "start" degraded to the
+// ~last-activity fallback. Exactly ONE session.get must pin the host creation
+// time; a repeat poll must not re-fetch (enrichAttempted); a ctx without
+// session.get keeps the old semantics (no call, no throw, no invented start).
+// b9Check, not check: the body is async (the harness does not await check()).
+await b9Check("T80 startedAt enrichment: one live lookup, guarded session.get", async () => {
+  const cacheT80 = await import(pathToFileURL(join(repoRoot, "lib", "cache.js")).href);
+  const id = "ses_T80";
+  cacheT80.clearSessionTracking(id);
+  // A legacy entry: agent+model present (the old branches stay false), no
+  // startedAt/firstSeenAt - the ONLY way to learn the start is the new branch.
+  const seed = read();
+  seed[id] = {
+    sessionID: id,
+    agent: "orchestrator",
+    model: "model-alpha",
+    providerID: "test-provider",
+    ctx: 500,
+    input: 480,
+    updatedAt: "2026-12-01T09:00:00.000Z",
+  };
+  // A SECOND legacy id for the guard block below: it must never share an id
+  // with the first call - after the first collectSessionReport this id sits in
+  // enrichAttempted, and needEnrich would short-circuit BEFORE the guard,
+  // making the guard assertion pass for the wrong reason.
+  seed.ses_T80B = {
+    sessionID: "ses_T80B",
+    agent: "orchestrator",
+    model: "model-alpha",
+    providerID: "test-provider",
+    ctx: 300,
+    input: 280,
+    updatedAt: "2026-12-01T09:30:00.000Z",
+  };
+  writeFileSync(HARNESS_STATE, JSON.stringify(seed), "utf8");
+  let gets = 0;
+  const ctxT80 = {
+    session: {
+      get: async () => {
+        gets++;
+        return { data: { time: { created: Date.UTC(2026, 11, 1, 10, 0, 0) } } };
+      },
+      context: async () => ({ data: null }),
+    },
+  };
+  // The deadline is ABSOLUTE (Date.now() + budgetMs, as collectFamilyReports
+  // builds it): a small raw number would mean "budget exhausted in 1970".
+  const deadlineT80 = Date.now() + 5_000;
+  const rep = await mod.collectSessionReport(ctxT80, id, read(), deadlineT80);
+  assert(
+    rep.startedAt === "2026-12-01T10:00:00.000Z",
+    `host creation pinned as startedAt, got ${rep.startedAt}`,
+  );
+  assert(gets === 1, `exactly one live lookup, got ${gets}`);
+  const rep2 = await mod.collectSessionReport(ctxT80, id, read(), deadlineT80);
+  assert(gets === 1, `repeat poll does not re-fetch (enrichAttempted), got ${gets}`);
+  assert(
+    rep2.startedAt === "2026-12-01T10:00:00.000Z",
+    `persisted/cached start survives the repeat, got ${rep2.startedAt}`,
+  );
+  // A ctx without session.get, on a FRESH id (never seen by enrichAttempted):
+  // no live call, no throw - and the report must NOT invent a start (the
+  // ~last-activity fallback stays a display concern). A fresh id is required:
+  // after the calls above, "ses_T80" sits in enrichAttempted and needEnrich
+  // would short-circuit BEFORE the guard, passing for the wrong reason.
+  cacheT80.clearSessionTracking(id);
+  cacheT80.clearSessionTracking("ses_T80B");
+  const bare = await mod.collectSessionReport(
+    { session: { context: async () => ({ data: null }) } },
+    "ses_T80B",
+    read(),
+    deadlineT80,
+  );
+  assert(gets === 1, "no session.get -> no live call");
+  assert(bare.startedAt === null || bare.startedAt === undefined, `no invented start, got ${bare.startedAt}`);
 });
 
 // T24 - waste detector: redundant tool output already in context (repeated
@@ -6043,7 +6325,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T76b, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T80, T57l)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -6063,6 +6345,7 @@ const scanFiles = [
   "package.json",
   "CHANGELOG.md",
   "docs/internals.md",
+  "docs/basics.md",
   "vite.gui.config.mjs",
   "tsconfig.gui.json",
 ];
@@ -6073,8 +6356,9 @@ for (const dir of ["lib", "test", "gui"]) {
     if (ent.isFile()) scanFiles.push(`${dir}/${ent.name}`);
   }
 }
-// docs/internals.md ships in the tarball (gate (a) allowlist), so it is
-// scanned above; any other docs/ entry is a binary screenshot with no text.
+// docs/internals.md and docs/basics.md ship in the tarball (gate (a)
+// allowlist), so they are scanned above; any other docs/ entry is a binary
+// screenshot with no text.
 
 const hits = [];
 for (const rel of scanFiles) {
@@ -6197,8 +6481,12 @@ console.log("\n(g) Desktop GUI bundle...");
   for (const rel of [
     "gui/index.tsx",
     "gui/panel.tsx",
+    "gui/cat-donut.tsx",
     "lib/rpc.js",
     "lib/format.js",
+    "lib/name-color.js",
+    "lib/category-color.js",
+    "lib/donut.js",
   ]) {
     const srcAbs = join(repoRoot, rel);
     if (!existsSync(srcAbs)) fatal(`${rel} is missing - the GUI sources moved?`);
@@ -6298,12 +6586,57 @@ console.log("\n(g) Desktop GUI bundle...");
       fatal("gui/panel.tsx lost the root (heading) collapse caret");
     }
     // The time sorts need both keys on the row and the visible labels, or a
-    // "by start" list would silently fall back to the server order.
+    // "by start" list would silently fall back to the server order. The labels
+    // are view-dependent now (bars prints "start"/"last", rings the one-letter
+    // "s"/"l" form so HH:MM:SS fits the grid track), and both spans carry a
+    // full-value title. Anchor on the ternary + the title template, which no
+    // sort tooltip or comment reproduces; the "start"/"last" words are pinned
+    // via the title templates too, so a view swap cannot hide them.
     if (
-      !panelSrc.includes("start {timeOnly(") ||
-      !panelSrc.includes("last {timeOnly(")
+      !panelSrc.includes("child.startedAt ? timeOnly(child.startedAt) : `~${timeOnly(child.updatedAt)}`") ||
+      !panelSrc.includes("title={`last ${timeOnly(child.updatedAt)}`}") ||
+      !panelSrc.includes("title={\n                              child.startedAt")
     ) {
       fatal("gui/panel.tsx no longer shows the start/last-reply times - the time sorts are invisible");
+    }
+    // [B27 V2] The rings layout's two signature pieces: the root legend
+    // column (the shared palette key) and the subagent ring's center total.
+    // Losing either collapses the view back to decorative rings.
+    if (
+      !panelSrc.includes("styles.legendRow") ||
+      !panelSrc.includes("styles.subRingTotal")
+    ) {
+      fatal("gui/panel.tsx lost the V2 rings layout (legend rows / subagent ring total)");
+    }
+    // The rings cards pack into a grid (call-site anchor; the style block
+    // itself has no "styles." prefix, so only a real usage satisfies this).
+    // The track floor is pinned by value: the docs quote the same expression,
+    // so a silent shrink below the readable minimum fails here.
+    if (
+      !panelSrc.includes("styles.subGrid") ||
+      !panelSrc.includes("repeat(auto-fill, minmax(200px, 1fr))")
+    ) {
+      fatal("gui/panel.tsx lost the rings subagent grid (styles.subGrid call site / track floor)");
+    }
+    // [B27] A grid packs rows, so the rings view must not leave deep families
+    // behind the first page; the parent link is printed on the card (the
+    // tooltip alone was too easy to miss in a flat grid).
+    if (
+      !panelSrc.includes("ringsPageFactor") ||
+      !panelSrc.includes("↳ under {parentLabel(child)}") ||
+      !panelSrc.includes("jumpToCard(child.parentID)")
+    ) {
+      fatal("gui/panel.tsx lost the rings depth cues (page factor / printed parent link / jump handler)");
+    }
+    // [B30] The in-panel categories help must stay reachable: anchored on the
+    // user-visible strings (the '?' tooltip and the primer's first line), not
+    // on identifiers like CAT_HELP/helpOpen - those survive in the file even
+    // if the button and the block are deleted, so they would be a vacuum pin.
+    if (
+      !panelSrc.includes('title="What do the categories mean?"') ||
+      !panelSrc.includes("Estimates (~4 chars/token")
+    ) {
+      fatal("gui/panel.tsx lost the categories help (the '?' toggle or its primer block)");
     }
     // Hidden rows must be reachable: an expand control flips `expanded`, which
     // lifts the cap. A static "+N more" was the original dead end.
@@ -6312,8 +6645,9 @@ console.log("\n(g) Desktop GUI bundle...");
     }
     // Every subagent row carries its own category line (already on the wire row)
     // and opens that session when clicked. Losing either silently degrades the
-    // tab back to "ctx only, no way to the child".
-    if (!panelSrc.includes("catLine(") || !panelSrc.includes("Family cats")) {
+    // tab back to "ctx only, no way to the child". The family line shares the
+    // same catParts chip builder since B29 (colored per-category chips).
+    if (!panelSrc.includes("catParts(") || !panelSrc.includes("Family cats")) {
       fatal("gui/panel.tsx lost the per-subagent / family category lines - the breakdown is gone");
     }
     // The summed line must match the canonical /cx "family cats": DESCENDANTS

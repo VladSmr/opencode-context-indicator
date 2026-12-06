@@ -269,7 +269,24 @@ by its subtree and a collapsed branch always hides the rows rendered under it;
 the server's BFS order interleaved levels and left a visible caret whose
 descendants sat past the cap. The sort control cycles
 `tree / by size / by start / by last reply` via `sortFamilyRows()` (unknown
-`startedAt`/`updatedAt` sort last).
+`startedAt`/`updatedAt` sort last); the rings view renders the start/last keys
+too, so all four sorts work in both views. The bars view keeps the depth
+indent; the rings view lays the cards out in an auto-fill grid (`minmax(200px,
+1fr)`, so 3-4 per row on a wide panel) and drops the indent - depth stays
+readable via the printed `under <parent>` label (bars keeps the indent and
+the `L2`/`L3` badge), and a collapsed parent still removes its descendants
+from the rendered list. A rings card keeps the
+ring, then the agent name + window share, the model on its own wrapping line,
+a printed `under <parent>` link for depth >= 2, and the two times stacked as
+one-letter `s`/`l` labels, so the full `HH:MM:SS` fits a narrow track; every
+time span also carries a full-value `title`. Clicking that link scrolls to
+the parent's card by id and flashes it briefly; if the parent sits past the
+current page cap (a non-tree sort can place a child before its parent) the
+same click lifts the cap to "show all" and retries on the next frame. It
+never opens a session. Because a grid packs several
+cards per visual row, the rings view multiplies the family cap by three
+(`ringsPageFactor`) - three cap-sized pages up front, the same page size for
+`Show N more` - so deep families are not stacked behind the first page.
 
 **Phantom intermediates are resolved server-side.** The family walk descends
 THROUGH a phantom session (one registered but never measured, so it is not

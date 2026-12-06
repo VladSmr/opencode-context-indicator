@@ -4,6 +4,56 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.7 - 2026-12-06
+
+- **Colored agent/model names in the Desktop panel (B28).** Every agent and
+  model name gets a stable, deterministic color: an FNV-1a hash of the name
+  spread across the hue wheel by the golden angle, with separate salted
+  spaces for agents and models (the same name colors identically everywhere,
+  different names land far apart) and mid-lightness bands tuned for both
+  themes. Empty or unknown names stay neutral gray. The hash is pure — no
+  state, no randomness — so colors survive restarts and match across the
+  header, subagent rows and tooltips.
+- **Fixed category palette (B29).** The eight context categories now have a
+  hand-picked palette (neighboring hues >= 30 degrees apart, wrap-aware) used
+  consistently across the Desktop panel: table labels and bars, subagent
+  category chips, family totals. Palette colors always render at full
+  strength — nothing sits under a group opacity, which previously crushed
+  tinted text to unreadable contrast. The bars' neutral track no longer dims
+  the colored fill either.
+- **Context rings (B27, Desktop).** The Categories section gains a
+  `rings / bars` toggle, remembered in localStorage. The rings view replaces
+  the table with a picture: the root session shows a donut with its total and
+  window % in the hole and the category legend (name, value, share) beside
+  it, while every subagent card carries a ring with the session's own total
+  in the hole next to the agent name, the model (always shown - the root's
+  model is not in a card here), the ctx and the start/last times; the
+  category chips and the family line stay in the bars view. The rings cards
+  pack into a grid (3-4 per row on a wide panel) with a printed
+  `under <parent>` line replacing the tree indent (clicking that line
+  scrolls to the parent card and flashes it - it never opens a session); the
+  model gets its own wrapping line and the times print as compact
+  `s HH:MM:SS` / `l HH:MM:SS` labels (full value in the tooltip). A grid packs
+  rows, so the rings view shows three cap-sized pages of the family up front
+  (grandchildren are not left behind a `+N more`). All four row
+  sorts work in both views. Arcs come from the same eight category numbers the
+  bars table shows (pure segment math with honest edges: unmeasured
+  categories draw nothing, a lone category owns the full circle), tooltips
+  name each arc with the legend's wording, and an empty session renders a
+  plain track with a "no data yet" hint.
+- **Plugin basics doc.** `docs/basics.md` ships in the package: a one-page
+  primer on what is measured, what each category means (user = your message
+  text; tool results live in `toolOut`), how to read the panel, rings, `/cx`
+  and the breakdown log. Linked from the README, and the Desktop panel gains
+  a `?` toggle beside the view switch that expands the same category table in
+  place - the basics are one click away inside opencode.
+- **Honest `start` times.** Entries measured before 2.0.4 carry no start
+  stamp; the Desktop panel used to show last-activity in their place, which
+  made `start` and `last` look identical. It now renders `~HH:MM:SS` (the
+  tilde marks the last-activity fallback, with a tooltip) while the server
+  pins each session's real creation time from the host — one `session.get`
+  per session — so the next poll replaces the fallback with the actual start.
+
 ## 2.0.6 - 2026-12-06
 
 - **Host alignment: opencode 2.4.5 / OpenTUI 0.9.13.** DevDependency pins

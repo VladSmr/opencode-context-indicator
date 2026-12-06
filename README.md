@@ -3,7 +3,9 @@
 Real-time **context-window usage** for [OpenCode](https://opencode.ai): a
 per-category token breakdown of what fills the window (system prompt, tool
 schemas, user/assistant text, reasoning, tool arguments, tool results and the
-residual "other" bucket). Release notes: [CHANGELOG.md](./CHANGELOG.md).
+residual "other" bucket). Release notes: [CHANGELOG.md](./CHANGELOG.md); a
+one-page primer on reading the numbers (what each category means, what the
+rings show) lives in [docs/basics.md](docs/basics.md).
 
 The package ships a **dual V1 + V2 plugin**, an optional TUI module (`./tui`:
 live sidebar, composer capsule, zero-LLM `/cx` panel with measured contributors
@@ -372,7 +374,9 @@ list itself is capped at **20 rows in the selected order** (the default tree
 order keeps the first 20 in a depth-first walk, each parent immediately followed
 by its subtree; `by size` keeps the heaviest)
 and the rest collapse into a muted `+N more` row showing their summed `ctx` and
-share. **Show N more** adds one cap-sized page per click, **Show all (N)**
+share. The rings grid packs 3-4 cards per visual row, so there its first page is
+three cap-sized pages (60 rows) - otherwise a tall family's grandchildren would
+sit below the fold. **Show N more** adds one cap-sized page per click, **Show all (N)**
 expands the list fully (the panel scrolls) and **Collapse** restores the first
 page. Any row that owns descendants has a **caret** (`▾` / `▸`) that collapses
 its branch: the hidden descendants disappear in every sort mode while the
@@ -393,12 +397,21 @@ subagents of subagents) and the sort control next to `SUBAGENTS (N)` cycles
 `tree -> by size -> by start -> by last reply` (tree nests each parent directly
 above its whole subtree, by size is
 heaviest-first, by start is oldest launch first, by last reply is newest
-response first; unknown times sort last). The agent name is larger than the
+response first; unknown times sort last). The same four sorts work in both
+views. The bars view keeps the indented tree, with an `L2`/`L3` badge for
+subagents of subagents; the rings view packs the cards into a grid (as many per
+row as the width allows - 3-4 on a wide panel) and drops the indent. There
+depth is carried by the printed `under <parent>` label: clicking it scrolls
+to that parent's card (lifting the page cap first if needed) and flashes it,
+and it never opens a session. Collapsing a parent still hides its branch.
+Ring cards are tight: the model gets its own line and the times print as
+`s HH:MM:SS` / `l HH:MM:SS` (hover for the full value). The agent name is larger than the
 breakdown chips beneath it (label + value), and each row prints
 `start HH:MM:SS` / `last HH:MM:SS`. Category
 rows with a measured **zero** are omitted (a fresh session keeps the full
-eight-row layout). The header tooltip carries `provider/model`; a subagent on a
-**different model** shows it next to its agent name.
+eight-row layout). The header tooltip carries `provider/model`; the rings view
+prints every subagent's model (with its window share and start/last times),
+while the bars view shows the model only when it differs from the root's.
 
 **Composer pill**: `38% ctx` above the composer, amber from 65 % and red from
 85 % of the usable window; clicking it opens the panel.
@@ -651,7 +664,7 @@ event / hook path must never throw into the caller.
 
 ```bash
 npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T76b + T57l + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T80 + T57l + GUI gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -671,12 +684,12 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 
 | Step | What | Why |
 |---|---|---|
-| (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and `internals.md` only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
+| (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and the two shipped docs (`internals.md`, `basics.md`) only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T76b, T57l | **184 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup or the B19 family aggregation |
-| (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `package.json`, the GUI build config) or the test tree | compliance |
-| (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` is text-scanned with it) | English-only source rule |
+| (d) unit harness T1-T80, T57l | **188 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette or the B27 donut math |
+| (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `docs/basics.md`, `package.json`, the GUI build config) or the test tree | compliance |
+| (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` and `docs/basics.md` are text-scanned with it) | English-only source rule |
 | (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
 | (h) Desktop GUI runtime smoke | loads the built bundle with synthetic host modules and runs `setup()` against a fake window context: the four contributions are registered (`Panel`/`MenuItem`/`Command`/`ComposerPill`), the panel lists its tab only while the host stores the key, the RPC contract is defined, and the pill renders `70% ctx` with the warning tone from a 70/100 row and clears its poll on cleanup | a renamed host member or a changed entry shape loads fine but renders nothing in the Desktop; text-level bundle checks cannot see it |
 
@@ -743,7 +756,7 @@ repo inactivity — a push or manual run re-enables them):
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
    entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
 2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 184 unit checks, via the esbuild
+3. `test/prepublish.mjs` - gates **(a)-(h)**, 188 unit checks, via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
 4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift
