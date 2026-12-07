@@ -278,8 +278,9 @@ the `L2`/`L3` badge), and a collapsed parent still removes its descendants
 from the rendered list. A rings card keeps the
 ring, then the agent name + window share, the model on its own wrapping line,
 a printed `under <parent>` link for depth >= 2, and the two times stacked as
-one-letter `s`/`l` labels, so the full `HH:MM:SS` fits a narrow track; every
-time span also carries a full-value `title`. Clicking that link scrolls to
+one-letter `s`/`l` labels, each as `MM-DD HH:MM:SS` (the date is included, so a
+session from another day is distinguishable; the title carries the full
+`YYYY-MM-DD`); the full stamp fits a narrow track. Clicking that link scrolls to
 the parent's card by id and flashes it briefly; if the parent sits past the
 current page cap (a non-tree sort can place a child before its parent) the
 same click lifts the cap to "show all" and retries on the next frame. It
@@ -338,10 +339,65 @@ newer input and legacy entries without the figure all render `n/a`; `n/a` also
 when the provider reports no figures or nothing was measured),
 `compactedAt`/`compactStale`, `previous`
 (previous distinct measurement for `/context-diff`), `preCompaction`, `updatedAt`,
+`lifetimeTokens`/`lifetimeCost` (the session's CUMULATIVE token spend and cost -
+see "Lifetime totals" below), `lifetimeAt` (when that total was last updated),
 `startedAt` (host session creation when a live `session.get` saw it; never moved
 once set) and `firstSeenAt` (the first write this plugin made for the session -
 the durable fallback for `startedAt`). Neither sort key is clobbered with null by
 a later write.
+
+### Lifetime totals (does not reset on compaction)
+
+`ctx` is the CURRENT window fill: a compaction legitimately drops it. A user
+asking "how many tokens did this session burn in total" needs a different
+number - the cumulative volume the provider processed over the session's whole
+lifetime. The host already tracks it: the `session.usage.updated` event carries
+the session's running totals (`tokens{input,output,reasoning,cache{read,write}}
++ cost`), cumulative and monotonic, NOT a per-step delta (`session.usage.recorded`
+is the per-call durable record; `updated` is the live aggregate). The V2 handler
+folds it into `lifetimeTokens = input + output + reasoning + cache.read +
+cache.write`, the same "all tokens" figure the host's own usage display uses.
+
+Persistence contract in `writeStateFile`:
+
+- the host figures are ABSOLUTE, so a write that carries no lifetime (a
+  step/idle/mirror write) INHERITS the persisted value - it is never clobbered
+  with null/0;
+- when both a live and a persisted value exist the **max** wins, so an
+  out-of-order or duplicated mirror write can never move the total backwards;
+- a lifetime-only row (usage reported before the window fill was measured) is
+  NOT a phantom: `isEmptyStateEntry` / `isEmptyEntry` / `hasMeasurement` count it
+  as a measurement.
+
+The family total is `sumLifetime(rows)` (root + every descendant, including
+subagents of subagents): the `/cx` panel prints a `lifetime ... across N` line
+plus a `lifetime never resets on compaction (unlike ctx)` hint (kept inside the
+60-column panel budget), the Desktop panel a `Lifetime` row plus the root's own figure in
+the header meta, and `subtreeTotals` carries `lifetime`/`ownLifetime` per
+subtree. Each session keeps its own cumulative total; summing them is the whole
+family's spend.
+
+### Live `/cx` estimate for unmeasured sessions
+
+When `/cx` opens on a session with no `state.json` entry (not measured this
+run, or evicted by the bounded retention: `STATE_MAX_ENTRIES` 10240 / 20 MB),
+the panel does not stop at `no data yet`. It reuses the in-process message
+measurement (`measureContributors`), aggregates it with
+`sumContributorKinds` (lib/contributors.js) into the same buckets the server
+prints, and renders a `live ~N tokens / M msgs` total plus a best-effort
+percentage against the biggest usable window of the same model found among the
+measured entries (marked `est`). The `system` / `toolSchemas` buckets stay
+empty until the first measured request, because they are not in the message
+list. Pure and unit-tested (T80a). The bounded retention is our own constant,
+not an opencode limit.
+
+Both readers (the TUI `readSnapshot` and the Desktop `readStateSnapshot`) cache
+the parsed file by `statSync` `mtimeMs`/`size` and re-parse only when it changes
+(another instance's write bumps both), so the once-per-second poll does not
+re-parse a large unchanged file; each call still returns a fresh shallow copy so
+callers keep a new reference per tick. The copy shares the nested entry objects
+(they stay read-only); the parsed tree is held in memory until the next write
+replaces it - bounded by the 20 MB cap and cheaper than re-parsing every tick.
 
 ### Breakdown-log calibration and deep link (B25/B24, 2.0.6)
 
@@ -445,8 +501,8 @@ tag as `preSource` (`""` when absent). The GUI renders a single
 
 ## Shared `state.json`
 
-The file is bounded by family, not by row. It keeps at most **1024 entries** and
-**2 MB** (a soft size cap; measured rows are ~1.1 KB each), and evicts **whole
+The file is bounded by family, not by row. It keeps at most **10240 entries**
+and **20 MB** (a soft size cap; measured rows are ~1.1 KB each), and evicts **whole
 families** - the freshest first, never splitting one - because the `parentID`
 chain is the only link the readers have: a missing intermediate row hides its
 whole subtree from the BFS, and a missing root removes the family from `/cx` and

@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import type { StateEntry } from "./tui-data.js"
-import { collectFamily, fit, fmt, num, panelLayout, splitFamily, sumCtx, toolOutEntries, updatedCell, familyTail } from "./tui-data.js"
+import { collectFamily, ctxCell, fit, fmt, num, panelLayout, splitFamily, subtreeTotals, sumCtx, sumLifetime, toolOutEntries, updatedCell, familyTail } from "./tui-data.js"
 import { token } from "./tui-theme.js"
 import { c as comp, h } from "./tui-h.ts"
 import {
@@ -21,6 +21,7 @@ import {
   panelDenom,
   panelRole,
   safeText,
+  sumContributorKinds,
 } from "./contributors.js"
 import { cacheHitRate, cacheHitRateLabel } from "./cache.js"
 
@@ -394,8 +395,114 @@ export function BreakdownPanel(props: {
     return contributorValue
   })
 
-  // Redacted export (key `e`). No message text, no full session id, no tool
-  // output content ever leaves this function. Never throws: a failure logs and
+  // Live-estimate fallback. When the panel session has no persisted state entry
+  // (never measured this run, or evicted by the state cap), the bare "no data
+  // yet" was a dead end - the host message list is already in hand. Aggregate
+  // the same per-message measurement into the server's own buckets and show a
+  // clearly-labelled estimate instead.
+  const liveTotals = createMemo(() => sumContributorKinds(contributors()))
+
+  const liveModelInfo = (): { modelID: string; providerID: string } => {
+    try {
+      const info = dataApiSession()?.get?.(props.panel.sessionID)
+      if (info && typeof info === "object") {
+        const raw = info as Record<string, unknown>
+        const m = raw.model as
+          | { modelID?: unknown; providerID?: unknown }
+          | string
+          | undefined
+        const modelID =
+          typeof m === "string" ? m : m && typeof m.modelID === "string" ? m.modelID : ""
+        const providerID =
+          m && typeof m === "object" && typeof m.providerID === "string" ? m.providerID : ""
+        if (modelID) return { modelID: safeText(modelID), providerID: safeText(providerID) }
+      }
+    } catch {
+      /* defensive: the host data layer may lack get() */
+    }
+    return { modelID: "", providerID: "" }
+  }
+
+  // Best-effort window denominator for the estimate: the biggest usable (else
+  // limit) among measured snapshot entries of the SAME model id, preferring a
+  // matching provider (a different provider reusing the model id could report a
+  // different window); if none match the provider, fall back to any provider of
+  // that model. Marked "est" in the line.
+  const liveLimit = (): number => {
+    const { modelID, providerID } = liveModelInfo()
+    if (!modelID) return 0
+    let best = 0
+    try {
+      const entries = Object.values(props.snapshot())
+      const usableOf = (e: StateEntry | undefined): number =>
+        e && typeof e.usable === "number" ? e.usable : 0
+      const limitOf = (e: StateEntry | undefined): number =>
+        e && typeof e.limit === "number" ? e.limit : 0
+      const preferProvider = providerID.length > 0
+      const matches = (e: StateEntry | undefined): boolean =>
+        !!e && e.model === modelID && (!preferProvider || e.providerID === providerID)
+      for (const e of entries) {
+        if (!matches(e)) continue
+        const u = usableOf(e)
+        if (u > best) best = u
+      }
+      if (best > 0) return best
+      for (const e of entries) {
+        if (!matches(e)) continue
+        const l = limitOf(e)
+        if (l > best) best = l
+      }
+      if (best > 0) return best
+      if (preferProvider) {
+        for (const e of entries) {
+          if (!e || e.model !== modelID) continue
+          const v = usableOf(e) || limitOf(e)
+          if (v > best) best = v
+        }
+      }
+    } catch {
+      /* non-fatal: no denominator just means no percentage */
+    }
+    return best
+  }
+
+  const liveHeader = (): string => {
+    const { modelID } = liveModelInfo()
+    // "(no stored measurement)" is honest for BOTH cases this fallback covers:
+    // never measured this run, and measured but evicted by the state cap.
+    return modelID
+      ? `live estimate - ${modelID} (no stored measurement)`
+      : "live estimate (no stored measurement)"
+  }
+
+  const liveTotalLine = (): string => {
+    const t = liveTotals()
+    const n = messages().list.length
+    const lim = liveLimit()
+    const head = `  live ~${fmt(t.total)} tokens / ${n} msgs`
+    return lim > 0
+      ? `${head} - ~${Math.round((t.total / lim) * 100)}% of ~${fmt(lim)} window (est)`
+      : head
+  }
+
+  // Two short rows (text-ish buckets, then tool buckets) so a narrow panel does
+  // not overflow: empty buckets are dropped rather than printed as 0.
+  const liveCatLines = (): string[] => {
+    const t = liveTotals()
+    const lines: string[] = []
+    const text: string[] = []
+    if (t.user > 0) text.push(`user ${fmt(t.user)}`)
+    if (t.assistant > 0) text.push(`assistant ${fmt(t.assistant)}`)
+    if (t.reasoning > 0) text.push(`reason ${fmt(t.reasoning)}`)
+    if (text.length) lines.push(`  ${text.join(", ")}`)
+    const tools: string[] = []
+    if (t.toolArgs > 0) tools.push(`tool args ${fmt(t.toolArgs)}`)
+    if (t.toolOut > 0) tools.push(`tool out ${fmt(t.toolOut)}`)
+    if (tools.length) lines.push(`  ${tools.join(", ")}`)
+    return lines
+  }
+
+  // Redacted export (key `e`). No message text, no full session id, no tool  // output content ever leaves this function. Never throws: a failure logs and
   // shows an error toast instead.
   function exportRedacted(): void {
     let exportedName: string | null = null
@@ -636,6 +743,12 @@ export function BreakdownPanel(props: {
     gutter: string
   } => panelLayout(props.panel.width)
 
+  // Per-row subtree totals (own + every descendant), computed once per poll.
+  // Only used to annotate a parent row's ctx cell; a separate memo keeps it off
+  // the per-row path so the same map is not rebuilt for every row.
+  const subtreeMap = createMemo(() => subtreeTotals(data().rows))
+  const subtreeOf = (id: string | undefined) => (id ? subtreeMap().get(id) : undefined)
+
   const columns = (): string => {
     const L = layout()
     return (
@@ -654,10 +767,7 @@ export function BreakdownPanel(props: {
   const row = (e: StateEntry, isMain: boolean): string => {
     const model = safeText(e.model && e.model !== "unknown" ? e.model : "model?")
     const d = panelDenom(e)
-    const ctx =
-      d > 0
-        ? `${fmt(num(e.ctx))} (${Math.round((num(e.ctx) / d) * 100)}%)`
-        : fmt(num(e.ctx))
+    const ctx = ctxCell(e.ctx, subtreeOf(e.sessionID), d)
     const L = layout()
     return (
       fit(panelRole(e, isMain), L.roleW) +
@@ -679,6 +789,26 @@ export function BreakdownPanel(props: {
   // above a million, so the line cannot grow past that.
   const totalLine = (): string =>
     `family total ${fmt(sumCtx(data().rows))} across ${data().rows.length} sessions (sum of windows)`
+
+  // Cumulative lifetime spend across the whole family: total tokens the provider
+  // processed (prompt incl. cache + output + reasoning) over every session's
+  // whole lifetime. Unlike the window sum above, this never resets on
+  // compaction - it answers "how much did this family burn in total". Kept
+  // inside the 60-column panel budget (worst case ~49 columns): the "survives
+  // compaction" caveat lives in the dedicated hint line below.
+  const lifetimeLine = (): string => {
+    const total = sumLifetime(data().rows)
+    if (!(total > 0)) return ""
+    const rootLt = num(data().root?.lifetimeTokens)
+    const n = data().rows.length
+    if (n > 1) {
+      return `lifetime ${fmt(total)} across ${n} (root ${fmt(rootLt)} + subs)`
+    }
+    return `lifetime ${fmt(total)} (all tokens)`
+  }
+
+  const lifetimeHint = (): string =>
+    lifetimeLine().length > 0 ? " lifetime never resets on compaction (unlike ctx)" : ""
 
   // Hidden rows still count in the family total (sumCtx); the tail keeps the
   // list honest by showing what the hidden rows add up to.
@@ -773,7 +903,40 @@ export function BreakdownPanel(props: {
             return data().root
           },
           get fallback() {
-            return mutedText(() => "  no data yet")
+            // No persisted entry for this session: show a live estimate from
+            // the host message list when there is anything to measure, else a
+            // clearer hint than a bare "no data yet".
+            return comp(Show, {
+              get when() {
+                return messages().available && liveTotals().total > 0
+              },
+              get fallback() {
+                return mutedText(
+                  () => "  no data yet - send a message here to measure this session",
+                )
+              },
+              get children() {
+                // INVARIANT: this array must be rebuilt on every reactive pass -
+                // it reads liveTotals()/contributors() so Solid tracks them and
+                // re-runs this getter when they change. Do NOT wrap this array in
+                // untrack/mapArray/a memo that captures it once: the rows hold
+                // snapshots (the captured `line` / `c`), so a frozen array would
+                // freeze the live estimate.
+                return [
+                  baseText(() => liveHeader()),
+                  mutedText(() => liveTotalLine()),
+                  ...liveCatLines().map((line) => mutedText(() => line)),
+                  baseText(() => "largest contributors (live estimate)"),
+                  ...contributors()
+                    .slice(0, 5)
+                    .map((c, i) => mutedText(() => contributorLine(c, i + 1))),
+                  mutedText(
+                    () =>
+                      "  system prompt + tool schemas appear after the first measured request",
+                  ),
+                ]
+              },
+            })
           },
           get children() {
             return [
@@ -785,6 +948,17 @@ export function BreakdownPanel(props: {
                 },
                 get children() {
                   return mutedText(() => totalLine())
+                },
+              }),
+              comp(Show, {
+                get when() {
+                  return lifetimeLine().length > 0
+                },
+                get children() {
+                  return [
+                    mutedText(() => lifetimeLine()),
+                    mutedText(() => lifetimeHint()),
+                  ]
                 },
               }),
               mutedText(() => columns()),
@@ -809,6 +983,18 @@ export function BreakdownPanel(props: {
                 },
                 get children() {
                   return mutedText(() => " * stale - compacted")
+                },
+              }),
+              comp(Show, {
+                get when() {
+                  return data().rows.some(
+                    (e) => (subtreeOf(e.sessionID)?.sessions ?? 0) > 1,
+                  )
+                },
+                get children() {
+                  return mutedText(
+                    () => " ctx: own(all) = own + every subagent below (own windows)",
+                  )
                 },
               }),
               comp(Show, {

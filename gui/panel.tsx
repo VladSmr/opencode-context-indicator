@@ -16,7 +16,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
-import { fmt, splitFamily, familyTail, sumCtx, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals } from "../lib/format.js"
+import { fmt, splitFamily, familyTail, sumCtx, sumLifetime, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals } from "../lib/format.js"
 import { nameColorCss } from "../lib/name-color.js"
 import { categoryColorCss } from "../lib/category-color.js"
 import type { DonutItem } from "../lib/donut.js"
@@ -191,17 +191,32 @@ function modelLabel(row: DesktopRow): string {
   return row.providerID ? `${row.providerID}/${model}` : model
 }
 
-// Deterministic HH:MM:SS in LOCAL time, built from the Date getters instead of
-// toLocaleTimeString(): the latter follows the host locale (AM/PM, dotted
-// separators, seconds dropped) and made the pill/panel text differ from the TUI
-// sidebar on the same machine.
-function timeOnly(iso: string | undefined | null): string {
+// Date + time for the measurement/start/last labels: a HH:MM:SS alone cannot
+// tell a session measured or started today from one from last week. Visible text
+// is MM-DD HH:MM:SS (year omitted to fit the narrow rings track); the tooltip
+// carries the full YYYY-MM-DD HH:MM:SS. Deterministic LOCAL time, built from the
+// Date getters instead of toLocaleTimeString(): the latter follows the host
+// locale (AM/PM, dotted separators, seconds dropped) and made the pill/panel
+// text differ from the TUI sidebar on the same machine.
+function stamp(iso: string | undefined | null): string {
   if (!iso) return "?"
   try {
     const d = new Date(iso)
     if (Number.isNaN(d.getTime())) return "?"
     const pad = (n: number) => String(n).padStart(2, "0")
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  } catch {
+    return "?"
+  }
+}
+
+function fullStamp(iso: string | undefined | null): string {
+  if (!iso) return "?"
+  try {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return "?"
+    const pad = (n: number) => String(n).padStart(2, "0")
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   } catch {
     return "?"
   }
@@ -933,6 +948,10 @@ export function ContextPanel(props: { session: MountedSession }) {
   // UI as a sum across windows, because each subagent has its own window.
   const familyTotal = () => sumCtx(rows())
 
+  // Cumulative lifetime spend across the whole family (all tokens, survives
+  // compaction) - distinct from the window sum above.
+  const familyLifetime = () => sumLifetime(rows())
+
   // Tail summary for the "+N more" row when some children are hidden.
   const tail = createMemo(() => familyTail(list().hidden, familyTotal()))
 
@@ -1152,7 +1171,7 @@ export function ContextPanel(props: { session: MountedSession }) {
               </Show>
 
               <div style={styles.meta}>
-                <span>{timeOnly(row().updatedAt)}</span>
+                <span>{stamp(row().updatedAt)}</span>
                 <span>{row().source || "none"}</span>
                 <Show when={row().stale}>
                   <span>stale after compaction</span>
@@ -1168,6 +1187,11 @@ export function ContextPanel(props: { session: MountedSession }) {
                       : ""}
                   </span>
                 </Show>
+                <Show when={(row().lifetime ?? 0) > 0}>
+                  <span title="Cumulative tokens this session burned over its whole lifetime (prompt incl. cache + output + reasoning). Survives compaction.">
+                    lifetime {fmt(row().lifetime ?? 0)}
+                  </span>
+                </Show>
               </div>
 
               <Show when={childCount() > 0}>
@@ -1180,6 +1204,16 @@ export function ContextPanel(props: { session: MountedSession }) {
                     <span style={styles.value}>{fmt(familyTotal())}</span>
                     <span style={styles.share}>{rows().length} sessions</span>
                   </div>
+                  <Show when={familyLifetime() > 0}>
+                    <div
+                      style={styles.totalRow}
+                      title="Cumulative tokens the whole family burned over every session's lifetime (prompt incl. cache + output + reasoning). Does not reset on compaction."
+                    >
+                      <span style={styles.label}>Lifetime</span>
+                      <span style={styles.value}>{fmt(familyLifetime())}</span>
+                      <span style={styles.share}>all tokens</span>
+                    </div>
+                  </Show>
                   <div style={styles.titleRow}>
                     <span style={styles.title}>
                       {/* The root owns every direct child, so it needs its own
@@ -1269,9 +1303,10 @@ export function ContextPanel(props: { session: MountedSession }) {
                           {/* [B27, V2 layout] One ring per subagent: the
                               session's total sits in the hole, the card's two
                               lines carry name/model/ctx% and the start/last
-                              times (the family line and category chips stay
-                              in the bars view). The tooltip still carries the
-                              exact per-category numbers on hover. */}
+                              times (the category chips stay in the bars view).
+                              The subtree total, when any, gets its own muted
+                              line below. The tooltip still carries the exact
+                              per-category numbers on hover. */}
                           <div
                             style={styles.subRingBox}
                             title={
@@ -1347,8 +1382,35 @@ export function ContextPanel(props: { session: MountedSession }) {
                                 {percent(child.ctx, child.usable)}
                               </span>
                             </Show>
+                            {/* A subagent that spawned its own subagents: those
+                                children are SEPARATE rows (each its own window),
+                                so the plain own ctx under-reports the branch.
+                                The bars row has room to print the whole subtree
+                                total inline; rings would squeeze the agent name
+                                (only the name shrinks in that flex row), so it
+                                gets its own muted line below instead. */}
+                            <Show when={catView() === "bars" && (subtreeOf(child.sessionID)?.sessions ?? 0) > 1}>
+                              <span
+                                style={styles.subFamily}
+                                title={`own ${fmt(child.ctx)} + ${(subtreeOf(child.sessionID)?.sessions ?? 1) - 1} descendant session(s) = ${fmt(subtreeOf(child.sessionID)?.ctx ?? 0)} total (each session has its own window)`}
+                              >
+                                {" "}
+                                (all {fmt(subtreeOf(child.sessionID)?.ctx ?? 0)})
+                              </span>
+                            </Show>
                           </span>
                         </div>
+                        <Show when={catView() === "rings" && (subtreeOf(child.sessionID)?.sessions ?? 0) > 1}>
+                          {/* Rings card: the subtree total gets its OWN line in
+                              subBody (flex-column), NOT a child of the name row
+                              (a flex row where only the name shrinks). */}
+                          <span
+                            style={{ ...styles.subFamily, display: "block" }}
+                            title={`own ${fmt(child.ctx)} + ${(subtreeOf(child.sessionID)?.sessions ?? 1) - 1} descendant session(s) = ${fmt(subtreeOf(child.sessionID)?.ctx ?? 0)} total (each session has its own window)`}
+                          >
+                            (all {fmt(subtreeOf(child.sessionID)?.ctx ?? 0)})
+                          </span>
+                        </Show>
                         <Show when={catView() === "rings" && child.modelID}>
                           {/* Rings-only model line: the card is narrow (180px
                               grid track), so the model gets a full-width row of
@@ -1389,15 +1451,6 @@ export function ContextPanel(props: { session: MountedSession }) {
                           </span>
                         </Show>
                         <Show when={catView() === "bars"}>
-                        <Show when={subtreeOf(child.sessionID) && (subtreeOf(child.sessionID)?.sessions ?? 0) > 1}>
-                          <div
-                            style={styles.subFamily}
-                            title="Sum of ctx across this session and every subagent below it (each has its own window)"
-                          >
-                            family {fmt(subtreeOf(child.sessionID)?.ctx ?? 0)} ·{" "}
-                            {subtreeOf(child.sessionID)?.sessions} sessions
-                          </div>
-                        </Show>
                         <Show when={catParts(child).length > 0}>
                           <div style={styles.subCatsLine}>
                             <For each={catParts(child)}>
@@ -1412,19 +1465,19 @@ export function ContextPanel(props: { session: MountedSession }) {
                         </Show>
                         </Show>
                         <div style={{ ...styles.subTimes, ...(catView() === "rings" ? { ...styles.subTimesRings, ...styles.subTimesRingsStack } : null) }}>
-                          {/* Entries written before 2.0.4 carry no startedAt/firstSeenAt and are only re-stamped when that session is measured again - old subagent sessions never are. A tilde marks the honest fallback: last activity, not a known start (the report must not invent a first-write time it does not have). Rendered in BOTH views: the time sorts work in both, so their keys stay visible. Rings cards use the one-letter labels (s/l) so the full HH:MM:SS fits the narrow grid track; both spans carry a full-value title, so an ellipsis in a very narrow card never hides the time. */}
+                          {/* Entries written before 2.0.4 carry no startedAt/firstSeenAt and are only re-stamped when that session is measured again - old subagent sessions never are. A tilde marks the honest fallback: last activity, not a known start (the report must not invent a first-write time it does not have). Rendered in BOTH views: the time sorts work in both, so their keys stay visible. Both labels carry the DATE too (MM-DD HH:MM:SS visible, full YYYY-MM-DD in the title) so a session from last week is not confused with a HH:MM:SS today; rings cards use the one-letter labels (s/l) to keep the wider stamp on the narrow grid track. */}
                           <span
                             style={styles.timeSpan}
                             title={
                               child.startedAt
-                                ? `start ${timeOnly(child.startedAt)}`
-                                : `start ~${timeOnly(child.updatedAt)} (no first-write stamp - entry written by an older plugin build; showing last activity instead)`
+                                ? `start ${fullStamp(child.startedAt)}`
+                                : `start ~${fullStamp(child.updatedAt)} (no first-write stamp - entry written by an older plugin build; showing last activity instead)`
                             }
                           >
-                            {catView() === "rings" ? "s" : "start"} {child.startedAt ? timeOnly(child.startedAt) : `~${timeOnly(child.updatedAt)}`}
+                            {catView() === "rings" ? "s" : "start"} {child.startedAt ? stamp(child.startedAt) : `~${stamp(child.updatedAt)}`}
                           </span>
-                          <span style={styles.timeSpan} title={`last ${timeOnly(child.updatedAt)}`}>
-                            {catView() === "rings" ? "l" : "last"} {timeOnly(child.updatedAt)}
+                          <span style={styles.timeSpan} title={`last ${fullStamp(child.updatedAt)}`}>
+                            {catView() === "rings" ? "l" : "last"} {stamp(child.updatedAt)}
                           </span>
                         </div>
                         </div>

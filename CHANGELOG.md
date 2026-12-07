@@ -4,6 +4,21 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.0.8 - 2026-12-07
+
+- **Cumulative session token total (lifetime).** `ctx` is the current window
+  fill, so after a compaction it legitimately drops - there was no figure for
+  "how many tokens did this session burn in total". The V2 path now reads the
+  host's `session.usage.updated` event (the session's running totals, NOT a
+  per-step delta) and persists `lifetimeTokens` = full prompt (input + cache
+  read/write) + output + reasoning, plus `lifetimeCost`, per session. It never
+  resets on compaction or a restart. `/cx` prints a `lifetime ... across N` line
+  plus a hint that it never resets on compaction, for the family; the Desktop
+  panel shows a `Lifetime` row and
+  the root session's own figure in the header meta. The figure is inherited by
+  writes that do not carry it and only ever grows (an out-of-order mirror write
+  cannot move it backwards).
+
 ## 2.0.7 - 2026-12-06
 
 - **Colored agent/model names in the Desktop panel (B28).** Every agent and
@@ -53,6 +68,38 @@ matrix; everything below concerns the V2 path unless stated otherwise.
   tilde marks the last-activity fallback, with a tooltip) while the server
   pins each session's real creation time from the host — one `session.get`
   per session — so the next poll replaces the fallback with the actual start.
+- **`/cx` live estimate for unmeasured sessions.** Opening the panel on a
+  session with no persisted measurement (never measured this run, or aged out
+  of the bounded state file) no longer dead-ends on `no data yet`: it
+  aggregates the in-process message measurement into the server's buckets and
+  prints `live ~N tokens / M msgs`, a best-effort `~P% of ~L window (est)`
+  from a same-model entry, and the top contributors. The `system` and
+  tool-schema buckets appear only after the first measured request. Pure
+  `sumContributorKinds` helper (lib/contributors.js), unit-tested (T80a); the
+  bare empty state remains for sessions with no messages at all.
+- **State retention raised 10x.** `STATE_MAX_ENTRIES` 1024 -> 10240 and
+  `STATE_MAX_BYTES` 2 MB -> 20 MB (whole-family eviction unchanged). Ordinary
+  project histories are no longer evicted by the subagent churn this plugin
+  writes, so a real session like an older orchestrator no longer drops out of
+  `/cx` between runs. Both caps are the plugin's own constants (the file is a
+  plugin artifact, not an opencode limit). Trade-off: the file is re-read and
+  parsed once per second per instance, so a large file costs more; watch the
+  poll cost if histories grow huge.
+- **Subagent subtree totals in parentheses.** A subagent that spawned its own
+  subagents lists each child as a separate row with its own window, so the
+  parent's own `ctx` under-reported the branch. A parent row now prints the
+  whole subtree sum next to its own value - `own(all <ctx>)` in the TUI `/cx`
+  table, and `(all <ctx>)` in the Desktop (inline after the own value/percentage
+  in the bars view, on its own muted line in the rings cards so the agent name
+  is not squeezed) -
+  with a tooltip (Desktop) / legend line (TUI) spelling out own vs descendants.
+  Pure `ctxCell` helper (lib/tui-data.js), unit-tested (T80b); the same
+  `subtreeTotals` rollup that already backed the Desktop line now feeds the TUI.
+- **Dates on `start`/`last`.** The per-subagent start/last stamps showed only
+  `HH:MM:SS`, so a session from last week looked like one from today. They now
+  print `MM-DD HH:MM:SS` (the tooltip keeps the full `YYYY-MM-DD HH:MM:SS`);
+  rings cards keep the one-letter `s`/`l` labels. Deterministic local time, no
+  locale dependence.
 
 ## 2.0.6 - 2026-12-06
 

@@ -29,6 +29,16 @@ export interface StateEntry {
   reserve?: number | null
   limit?: number | null
   reasoning?: number
+  /**
+   * Cumulative lifetime token spend from the host's `session.usage.updated`:
+   * full prompt (input + cache read/write) + output + reasoning. Not the window
+   * fill - it survives compaction. Absent/null when the host never reported it.
+   */
+  lifetimeTokens?: number | null
+  /** Cumulative lifetime cost (USD) reported alongside lifetimeTokens. */
+  lifetimeCost?: number | null
+  /** ISO time lifetimeTokens was last updated. */
+  lifetimeAt?: string | null
   categories?: Categories
   /** Per-tool tool-result split: tool name -> estimated tokens. */
   toolOutByTool?: Record<string, number>
@@ -135,6 +145,12 @@ export declare function sumCtx(
     | null
     | undefined,
 ): number
+export declare function sumLifetime(
+  rows:
+    | ReadonlyArray<{ lifetimeTokens?: unknown } | null | undefined>
+    | null
+    | undefined,
+): number
 export declare function fit(s: string, w: number): string
 export declare function updatedAt(iso: string | undefined): string
 export declare function updatedCell(
@@ -154,3 +170,31 @@ export declare function toolOutEntries(
   map: Record<string, number> | undefined,
   limit?: number,
 ): Array<[string, number]>
+
+export interface SubtreeTotal {
+  ctx: number
+  sessions: number
+  own: number
+  /** Subtree cumulative lifetime spend (survives compaction). */
+  lifetime: number
+  /** This session's own lifetime spend. */
+  ownLifetime: number
+}
+export declare function subtreeTotals(
+  rows:
+    | ReadonlyArray<
+        {
+          sessionID?: string
+          parentID?: string | null
+          ctx?: unknown
+          lifetimeTokens?: unknown
+        } | null | undefined
+      >
+    | null
+    | undefined,
+): Map<string, SubtreeTotal>
+export declare function ctxCell(
+  own: unknown,
+  sub: { ctx?: unknown; sessions?: unknown } | null | undefined,
+  denom: unknown,
+): string

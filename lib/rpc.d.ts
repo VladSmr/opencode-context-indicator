@@ -23,6 +23,14 @@ export interface DesktopRow {
   /** Context tokens in use (prompt + tool schemas + system). */
   readonly ctx: number
   readonly input: number
+  /**
+   * Cumulative lifetime token spend (prompt incl. cache + output + reasoning).
+   * Survives compaction; distinct from `ctx` (the current window fill). 0 when
+   * the host never reported `session.usage.updated`.
+   */
+  readonly lifetime?: number
+  /** Lifetime cost in USD; 0 when unknown. */
+  readonly lifetimeCost?: number
   /** The engine's usable window; 0 when the model limits are not known yet. */
   readonly usable: number
   /** The compaction reserve subtracted from the window; 0 when unknown. */

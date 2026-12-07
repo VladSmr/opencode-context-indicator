@@ -49,7 +49,9 @@ reserve kept for its output, so a fully-measured session still reads below
   arc for its name and share. A plain gray ring with "no data yet" means the
   session has not been measured yet.
 - **TUI** - `/cx` opens the panel in the terminal; the sidebar and the
-  composer capsule show the live total while you type.
+  composer capsule show the live total while you type. A session that has not
+  been measured yet (or aged out of the bounded state file) still shows a
+  live estimate in `/cx`, not just "no data yet".
 - **`/context-diff`** - the delta vs the previous measurement: what grew or
   shrank since the last request.
 - **`%TEMP%\context-breakdown.log`** - the full table after each measurement,
@@ -60,10 +62,14 @@ reserve kept for its output, so a fully-measured session still reads below
 ## Small print
 
 - Sessions measured before 2.0.4 carry no start stamp: the panel shows
-  `~HH:MM:SS` (last activity, the tilde marks the fallback) until the session
-  is re-measured.
+  `~MM-DD HH:MM:SS` (last activity, the tilde marks the fallback) until the
+  session is re-measured.
 - When the window fills, opencode compacts (compresses) the history; after a
-  compaction the categories drop and the percentage falls.
+  compaction the categories drop and the percentage falls. The **lifetime** line
+  (`/cx` and the Desktop panel) is the exception: it is the session's CUMULATIVE
+  token spend from the host's `session.usage.updated` totals (prompt incl. cache
+  + output + reasoning), summed over the whole family, and it does NOT reset on
+  compaction.
 - State lives in `%TEMP%\opencode-context-indicator-state.json` (one record
   per session, LRU-capped). Deleting it is safe - the plugin rebuilds it on
   the next measurement.

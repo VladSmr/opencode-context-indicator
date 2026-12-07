@@ -21,6 +21,8 @@ v1 screenshot was dropped: it no longer matched any shipped surface):
 ```text
 Context breakdown — auto 45.2k/104.0k (43%)
 family total 71.3k across 2 sessions (sum of windows)
+lifetime 3.1M across 2 (root 2.4M + subs)
+ lifetime never resets on compaction (unlike ctx)
 role            model    ctx         cost    updated
 main            auto     45.2k       $0.41   14:32:10
 sub             auto     26.1k       $0.12   14:31:58
@@ -306,7 +308,16 @@ subagent spend, upstream #45417). `s` opens a searchable picker (title / model /
 cost / running marker); `Enter` navigates - root sessions focus their tab,
 subagent sessions switch the route. Above the table, a **`family total`** line
 sums each session's own `ctx` and prints the session count (token spend, not one
-window's fill), in millions when large (`10.3M`).
+window's fill), in millions when large (`10.3M`). A **lifetime** line below it
+shows the whole family's **cumulative** token spend - every token the provider
+processed (prompt incl. cache + output + reasoning) across all sessions over
+their entire lifetimes, read from the host's `session.usage.updated` totals - so
+it **never resets on compaction** (unlike `ctx`, the current window fill). A row
+that owns a subtree with
+more than one session replaces the single-window percentage with the whole
+branch's summed `ctx` in parentheses, `own(all <ctx>)`, because the child
+sessions are separate rows each with its own window (the sum is token spend, not
+one window's fill); a one-line legend explains it when any such row is visible.
 
 The list is **capped at the 20 heaviest subagent sessions**; the rest collapse
 into one muted tail row, `+125 more - 8.9M (88%)`, carrying
@@ -330,6 +341,16 @@ message list: role, message clock time, bucket (`reasoning` / `message` /
 and a one-line preview. Tool calls are measured per call; tool result outputs
 are counted here but not by the server's categories, which is why residual
 `other` can look large. Top 5, empty state `no messages yet`.
+
+The panel also works on a session with **no persisted measurement** (never
+measured this run, or aged out of the bounded state file): instead of a bare
+`no data yet` it aggregates the same in-process message measurement into the
+server's buckets (user / assistant / reasoning / tool args / tool out), prints
+a `live ~N tokens / M msgs` total with a best-effort `~P% of ~L window (est)`
+when a window for the same model is known, and lists the top contributors.
+The `system` and tool-schema buckets only appear after the first measured
+request (they are not in the message list). Nothing is invented - it is the
+same estimator the server uses.
 
 Live on every install path (npm and `file://`). The Desktop has no TUI, so it
 shows the same numbers in its own tab and offers `/context-diff` for the delta.
@@ -368,7 +389,11 @@ plus a `before compaction cats: ... (est)` line showing the top categories that
 filled the window at the compaction moment (B12; estimate like every category),
 then a **`Family total`** row (the sum of every session's own `ctx` plus the
 session count - each session has its own window, so this is token spend, not one
-window's fill) and one line per subagent with its own window and percentage.
+window's fill), a **`Lifetime`** row (the family's cumulative token spend from
+the host's usage totals - prompt incl. cache + output + reasoning - which
+does not reset on compaction), a `lifetime` figure in the header meta for the
+root session itself, and one line per subagent with its own window and
+percentage.
 The total sits above the list so it stays visible for hundreds of sessions; the
 list itself is capped at **20 rows in the selected order** (the default tree
 order keeps the first 20 in a depth-first walk, each parent immediately followed
@@ -382,8 +407,11 @@ page. Any row that owns descendants has a **caret** (`▾` / `▸`) that collaps
 its branch: the hidden descendants disappear in every sort mode while the
 toggled row and the root stay visible (`Expand branches` restores them; the
 `SUBAGENTS (N)` heading has its own caret that collapses the whole list), and a
-parent whose subtree holds more than one session shows the summed
-`family <ctx> · N sessions` line for its own subtree. Each subagent row carries a
+parent whose subtree holds more than one session prints the subtree's summed
+`ctx` in parentheses: inline after its own value/percentage in the bars view
+(`own 34% (all <ctx>)`), or on its own muted line in the rings cards (`(all
+<ctx>)`, so the agent name is not squeezed). Hover/title spells out the
+own/descendant split. Each subagent row carries a
 compact **category line** (`u 1.2k · a 3.4k · r 900 · t 450`, the TUI letters),
 the total gains a summed **`Family cats`** line (descendants only, same as the
 TUI log), and **clicking a subagent row opens that session's tab** - its own
@@ -405,9 +433,10 @@ depth is carried by the printed `under <parent>` label: clicking it scrolls
 to that parent's card (lifting the page cap first if needed) and flashes it,
 and it never opens a session. Collapsing a parent still hides its branch.
 Ring cards are tight: the model gets its own line and the times print as
-`s HH:MM:SS` / `l HH:MM:SS` (hover for the full value). The agent name is larger than the
+`s MM-DD HH:MM:SS` / `l MM-DD HH:MM:SS` (hover for the full year). The agent name is larger than the
 breakdown chips beneath it (label + value), and each row prints
-`start HH:MM:SS` / `last HH:MM:SS`. Category
+`start MM-DD HH:MM:SS` / `last MM-DD HH:MM:SS` (the date is included so a session
+from last week is not mistaken for today; hover for the full YYYY-MM-DD). Category
 rows with a measured **zero** are omitted (a fresh session keeps the full
 eight-row layout). The header tooltip carries `provider/model`; the rings view
 prints every subagent's model (with its window share and start/last times),
@@ -497,8 +526,8 @@ and `$TMPDIR` (usually `/tmp`) elsewhere:
 | `opencode-context-indicator-state.json` | Machine-readable snapshot consumed by the TUI sidebar, `/cx` and the Desktop panel. Per-entry fields (`sessionID`, `parentID`, `ctx`, `usable`, `limit`, `categories`, `source`, `reclaim`, `cacheRead`/`cacheWrite`, `compactedAt`, `previous`, ...) are listed in [docs/internals.md](docs/internals.md#statejson-fields). |
 | `context-events.log` | Raw event tap — **only** when `DEBUG_EVENTS` is flipped to `true` in the source (off by default) |
 
-The state file is **bounded by family, not by row**: at most **1024 entries** and
-**2 MB** (soft cap; measured rows are ~1.1 KB), evicting **whole families**
+The state file is **bounded by family, not by row**: at most **10240 entries**
+and **20 MB** (soft cap; measured rows are ~1.1 KB), evicting **whole families**
 freshest-first - a missing intermediate row hides its subtree from the BFS, so a
 split family is a silent data loss. An oversized single family is kept whole and
 the eviction is logged (`state: evicted N families (...)`). The 7-day tombstone
@@ -664,7 +693,7 @@ event / hook path must never throw into the caller.
 
 ```bash
 npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T80 + T57l + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T83 + T57l + T80a-b + GUI gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -687,7 +716,7 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 | (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and the two shipped docs (`internals.md`, `basics.md`) only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T80, T57l | **188 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette or the B27 donut math |
+| (d) unit harness T1-T83, T57l, T80a-b | **193 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math or the lifetime totals |
 | (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `docs/basics.md`, `package.json`, the GUI build config) or the test tree | compliance |
 | (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` and `docs/basics.md` are text-scanned with it) | English-only source rule |
 | (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
@@ -756,7 +785,7 @@ repo inactivity — a push or manual run re-enables them):
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
    entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
 2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 188 unit checks, via the esbuild
+3. `test/prepublish.mjs` - gates **(a)-(h)**, 193 unit checks, via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
 4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift

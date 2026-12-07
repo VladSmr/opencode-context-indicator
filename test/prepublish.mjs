@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T80, T57l (188 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T83, T57l, T80a-b (193 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -802,6 +802,31 @@ check("T13h measureContributors: robustness against junk entries", () => {
   // Must not throw
   const result = contrib.measureContributors(msgs);
   assert(Array.isArray(result));
+});
+
+check("T80a sumContributorKinds: buckets + total for the panel live estimate", () => {
+  const list = [
+    { kind: "user.text", tokensEstimate: 10 },
+    { kind: "user.text", tokensEstimate: 1 },
+    { kind: "asst.text", tokensEstimate: 20 },
+    { kind: "asst.rsn", tokensEstimate: 30 },
+    { kind: "asst.tool", tokensEstimate: 40 },
+    { kind: "asst.result", tokensEstimate: 50 },
+    { kind: "future.kind", tokensEstimate: 5 },
+    { kind: "asst.text", tokensEstimate: -9 },
+    { kind: "asst.text", tokensEstimate: "nope" },
+    null,
+    42,
+  ];
+  const s = contrib.sumContributorKinds(list);
+  assert(s.user === 11, "user bucket sums valid rows only");
+  assert(s.assistant === 20, "assistant bucket ignores negative/non-numeric");
+  assert(s.reasoning === 30, "reasoning bucket");
+  assert(s.toolArgs === 40, "tool args bucket");
+  assert(s.toolOut === 50, "tool out bucket");
+  assert(s.total === 156, "total includes unknown kinds, skips invalid rows");
+  const empty = contrib.sumContributorKinds(null);
+  assert(empty.total === 0 && empty.user === 0, "non-array input yields zeros");
 });
 
 check("T14 buildRedactedPayload: no preview text, no full session id, no tool output content", () => {
@@ -3276,6 +3301,135 @@ check("T66 subtreeTotals: per-subtree sum, self included, cycle-safe", () => {
   assert(formatMod.subtreeTotals(null).size === 0, "null -> empty map");
 });
 
+// T80b - ctxCell() (2.0.7 TUI): a row that owns a subtree prints own(all) so the
+// separate child rows do not under-report the branch; a leaf keeps own (pct).
+check("T80b ctxCell: subtree total in parentheses, leaf keeps own (pct)", () => {
+  // A parent with descendants: own ctx + the subtree's summed ctx in parens.
+  assert(
+    tuiDataMod.ctxCell(12000, { ctx: 49000, sessions: 3 }, 200000) === "12k(49k)",
+    `parent cell must show own(all), got ${tuiDataMod.ctxCell(12000, { ctx: 49000, sessions: 3 }, 200000)}`,
+  );
+  // A leaf (sessions === 1) keeps the single-window percentage.
+  assert(
+    tuiDataMod.ctxCell(12000, { ctx: 12000, sessions: 1 }, 200000) === "12.0k (6%)",
+    "leaf must keep own (pct)",
+  );
+  // No subtree info at all behaves like a leaf.
+  assert(tuiDataMod.ctxCell(12000, undefined, 0) === "12.0k", "no denom -> bare own");
+  // A zero-ctx descendant still counts as a subtree (sessions drives the choice),
+  // and the parenthetical never dips below own.
+  assert(
+    tuiDataMod.ctxCell(800, { ctx: 0, sessions: 2 }, 0) === "800(800)",
+    "zero-ctx subtree still annotates and never under-counts own",
+  );
+  assert(
+    tuiDataMod.ctxCell(999_500, { ctx: 999_600, sessions: 2 }, 0) === "1M(1M)",
+    "the 999_500..999_949 band must print 1M, not a bogus 1000k",
+  );
+  assert(tuiDataMod.ctxCell(-5, null, 0) === "0", "negative own clamps to 0");
+});
+
+// T81 - cumulative lifetime spend (2.0.8): writeStateFile persists the host's
+// cumulative `session.usage.updated` figure, inherits it on a write that carries
+// none (step/idle/mirror), and never moves it backwards from an out-of-order
+// duplicate. It is independent of `ctx` (which a compaction resets).
+check("T81 writeStateFile: lifetime tokens persist, inherit and stay monotonic", () => {
+  const sid = "ses_LIFETIME";
+  quietErr(() =>
+    mod.writeStateFile(sid, "model-alpha", "test-provider", undefined, undefined, undefined, {
+      lifetimeTokens: 5000,
+      lifetimeCost: 0.25,
+    }),
+  );
+  let e = read()[sid];
+  assert(
+    e && e.lifetimeTokens === 5000 && e.lifetimeCost === 0.25,
+    `first write: ${JSON.stringify(e && { t: e.lifetimeTokens, c: e.lifetimeCost })}`,
+  );
+  assert(typeof e.lifetimeAt === "string", "lifetimeAt stamped");
+  // A write with no lifetime (a step/idle/mirror) inherits it and still updates
+  // ctx independently.
+  const ctxBefore = e.ctx;
+  quietErr(() => mod.writeStateFile(sid, "model-alpha", "test-provider", 1000, 1200, 0));
+  e = read()[sid];
+  assert(e.lifetimeTokens === 5000, `inherited: ${e.lifetimeTokens}`);
+  assert(e.ctx === 1200 && ctxBefore === 0, `ctx updated independently: ${e.ctx}`);
+  // An out-of-order duplicate with a smaller total must not move it backwards.
+  quietErr(() =>
+    mod.writeStateFile(sid, "model-alpha", "test-provider", undefined, undefined, undefined, {
+      lifetimeTokens: 3000,
+    }),
+  );
+  e = read()[sid];
+  assert(e.lifetimeTokens === 5000, `monotonic: ${e.lifetimeTokens}`);
+  // A larger total wins.
+  quietErr(() =>
+    mod.writeStateFile(sid, "model-alpha", "test-provider", undefined, undefined, undefined, {
+      lifetimeTokens: 9000,
+    }),
+  );
+  e = read()[sid];
+  assert(e.lifetimeTokens === 9000, `growth: ${e.lifetimeTokens}`);
+});
+
+// T82 - sumLifetime() + subtreeTotals(): cumulative lifetime spend sums across
+// the whole family and every subtree, independent of the window fill (`ctx`),
+// with junk rows ignored (state.json is untrusted).
+check("T82 sumLifetime + subtreeTotals: lifetime sums across the family", () => {
+  const rows = [
+    { sessionID: "r", parentID: null, ctx: 100, lifetimeTokens: 1000 },
+    { sessionID: "a", parentID: "r", ctx: 50, lifetimeTokens: 400 },
+    { sessionID: "b", parentID: "a", ctx: 20, lifetimeTokens: 100 },
+  ];
+  assert(formatMod.sumLifetime(rows) === 1500, `sum ${formatMod.sumLifetime(rows)}`);
+  assert(
+    formatMod.sumLifetime([{ lifetimeTokens: -5 }, { lifetimeTokens: "x" }, null]) === 0,
+    "junk/negative rows ignored",
+  );
+  const m = formatMod.subtreeTotals(rows);
+  assert(
+    m.get("r").lifetime === 1500 && m.get("r").ownLifetime === 1000,
+    `root subtree lifetime ${m.get("r").lifetime}`,
+  );
+  assert(m.get("a").lifetime === 500 && m.get("b").lifetime === 100, "nested subtree lifetime");
+  // ctx/sessions keep their old meaning: subtree window fill, not lifetime.
+  assert(m.get("r").ctx === 170 && m.get("r").sessions === 3, "ctx/sessions unchanged");
+});
+
+// T83 - the `session.usage.updated` HANDLER (not just writeStateFile): the host
+// cumulative total is persisted, the cost is sanitised, and the write does NOT
+// claw back the measured ctx/input/reasoning from the prior step.
+check("T83 usage.updated handler: lifetime written, measured fields preserved", () => {
+  const sid = "ses_LIFETIME_EVENT";
+  const t83Ctx = { session: { get: async () => null, context: async () => null } };
+  quietErr(() => mod.writeStateFile(sid, "model-alpha", "test-provider", 4000, 4200, 700));
+  const before = read()[sid];
+  assert(
+    before.ctx === 4200 && before.input === 4000 && before.reasoning === 700,
+    `seed measured: ${JSON.stringify({ c: before.ctx, i: before.input, r: before.reasoning })}`,
+  );
+  void mod.handleV2Event(t83Ctx, {
+    type: "session.usage.updated",
+    data: {
+      sessionID: sid,
+      cost: 0.5,
+      tokens: {
+        input: 3000,
+        output: 900,
+        reasoning: 100,
+        cache: { read: 1000, write: 200 },
+      },
+    },
+  });
+  const e = read()[sid];
+  assert(e.lifetimeTokens === 5200, `lifetime ${e.lifetimeTokens}`);
+  assert(e.lifetimeCost === 0.5, `cost ${e.lifetimeCost}`);
+  assert(
+    e.ctx === 4200 && e.input === 4000 && e.reasoning === 700,
+    `measured fields preserved: ${JSON.stringify({ c: e.ctx, i: e.input, r: e.reasoning })}`,
+  );
+});
+
 // T67 - familyVisibility() (2.0.4 Desktop): collapsing a branch hides its
 // DESCENDANTS in every sort mode while the toggled row and the root stay
 // visible. The panel filters first and sorts after, so this is mode-agnostic.
@@ -3452,7 +3606,7 @@ check("T29 subagent roll-up survives a child idle, swept by the parent idle", ()
 // to the schema or only to the builder would silently arrive as undefined in
 // the panel.
 const DESKTOP_ROW_KEYS_EXPECTED = [
-  "agent", "assistant", "ctx", "depth", "input", "modelID", "other", "parentID",
+  "agent", "assistant", "ctx", "depth", "input", "lifetime", "lifetimeCost", "modelID", "other", "parentID",
   "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
   "sessionID", "source", "startedAt", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
   "updatedAt", "usable", "user",
@@ -3472,8 +3626,10 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
   );
   assert(
     schema.required.slice().sort().join(",") ===
-      schemaKeys.filter((key) => key !== "startedAt" && key !== "depth").join(","),
-    "every row property except startedAt/depth must be required",
+      schemaKeys
+        .filter((key) => !["startedAt", "depth", "lifetime", "lifetimeCost"].includes(key))
+        .join(","),
+    "every row property except startedAt/depth/lifetime must be required",
   );
   assert(
     !schema.required.includes("startedAt") &&
@@ -3509,6 +3665,7 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
   assert(row.usable === 0 && row.reserve === 0, "unknown windows flatten to 0");
   assert(row.assistant === 0 && row.other === 0, "absent categories flatten to 0");
   assert(row.updatedAt === "" && row.stale === false, "absent time / stale flag flatten");
+  assert(row.lifetime === 0 && row.lifetimeCost === 0, "absent lifetime flattens to 0");
   assert(row.user === 3 && row.ctx === 10, "present values survive");
 });
 
@@ -5531,7 +5688,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 // cut SINGLE rows, and a missing intermediate row hides its whole subtree from
 // the parentID walk, while a missing root drops the family from /cx and the
 // Desktop panel. Retention is now family-aware: whole families, freshest first,
-// bounded by rows (1024) and bytes (2 MB).
+// bounded by rows (STATE_MAX_ENTRIES) and bytes (STATE_MAX_BYTES).
 // ---------------------------------------------------------------------------
 {
   const stateMod = await import(pathToFileURL(join(repoRoot, "lib", "state.js")).href);
@@ -5737,11 +5894,12 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
   });
 
   check("T46 writer: the byte cap is enforced on the merged file", () => {
-    // Three families, each ~0.8 MB of padding: the row cap is far away (6 rows),
-    // but the file is over STATE_MAX_BYTES (2 MB), so the writer must evict on
-    // BYTES - and it must measure the file it is about to write (raw text + the
-    // row being written), not the entries alone.
-    const pad = "x".repeat(400_000);
+    // Three families of two rows each; every row is padded to ~0.2x the byte
+    // cap, so two families fit (~0.8x) and three do not (~1.2x). The row cap is
+    // far away, so the writer must evict on BYTES - and it must measure the file
+    // it is about to write (raw text + the row being written), not the entries
+    // alone.
+    const pad = "x".repeat(Math.floor(cacheMod.STATE_MAX_BYTES * 0.2));
     const famOld = mkChain("ses_T46bOld", 2, -10_800);
     const famMid = mkChain("ses_T46bMid", 2, -7_200);
     const famNew = mkChain("ses_T46bNew", 2, -3_600);
@@ -5785,10 +5943,12 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
   });
 
   check("T46 writer: a >cap seed is trimmed without orphaning a subtree", () => {
-    // 1100 seeded rows in two 550-row families, then one live write: the file is
-    // over the row cap, so the oldest family must be evicted ENTIRELY and the
-    // survivors must still form a closed parentID chain.
-    const seed = { ...mkChain("ses_T46old", 550, -7200), ...mkChain("ses_T46new", 550, -3600) };
+    // Two equal families sized so each alone fits the row cap but both together
+    // exceed it, then one live write: the file is over the row cap, so the
+    // oldest family must be evicted ENTIRELY and the survivors must still form a
+    // closed parentID chain.
+    const per = Math.floor(cacheMod.STATE_MAX_ENTRIES * 0.55);
+    const seed = { ...mkChain("ses_T46old", per, -7200), ...mkChain("ses_T46new", per, -3600) };
     writeFileSync(HARNESS_STATE, JSON.stringify(seed), "utf8");
     let wrote = null;
     const errs = quietErr(() => {
@@ -5801,7 +5961,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
     );
     const after = JSON.parse(readFileSync(HARNESS_STATE, "utf8"));
     const ids = Object.keys(after);
-    assert(ids.length === 551, `kept ${ids.length} rows, expected 1 live + 550 newest`);
+    assert(ids.length === per + 1, `kept ${ids.length} rows, expected 1 live + ${per} newest`);
     assert("ses_T46write" in after, "the live row must be persisted");
     assert(
       Object.keys(seed)
@@ -6325,7 +6485,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T80, T57l)`);
+pass(`all ${ranChecks} unit checks passed (T1-T83, T57l, T80a, T80b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -6588,13 +6748,13 @@ console.log("\n(g) Desktop GUI bundle...");
     // The time sorts need both keys on the row and the visible labels, or a
     // "by start" list would silently fall back to the server order. The labels
     // are view-dependent now (bars prints "start"/"last", rings the one-letter
-    // "s"/"l" form so HH:MM:SS fits the grid track), and both spans carry a
-    // full-value title. Anchor on the ternary + the title template, which no
-    // sort tooltip or comment reproduces; the "start"/"last" words are pinned
-    // via the title templates too, so a view swap cannot hide them.
+    // "s"/"l" form) and include the DATE (MM-DD HH:MM:SS; the title carries the
+    // full year). Anchor on the ternary + the title template, which no sort
+    // tooltip or comment reproduces; the "start"/"last" words are pinned via
+    // the title templates too, so a view swap cannot hide them.
     if (
-      !panelSrc.includes("child.startedAt ? timeOnly(child.startedAt) : `~${timeOnly(child.updatedAt)}`") ||
-      !panelSrc.includes("title={`last ${timeOnly(child.updatedAt)}`}") ||
+      !panelSrc.includes("child.startedAt ? stamp(child.startedAt) : `~${stamp(child.updatedAt)}`") ||
+      !panelSrc.includes("title={`last ${fullStamp(child.updatedAt)}`}") ||
       !panelSrc.includes("title={\n                              child.startedAt")
     ) {
       fatal("gui/panel.tsx no longer shows the start/last-reply times - the time sorts are invisible");
