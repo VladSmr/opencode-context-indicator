@@ -731,7 +731,8 @@ export function BreakdownPanel(props: {
             (num(r.ctx) / d) * 100,
           )}%)`
         : `Context breakdown \u2014 ${model} ${ctx}`
-    return r.compactStale === true ? `${base} (stale — compacted)` : base
+    const withEst = r.est === true ? `${base} (est)` : base
+    return r.compactStale === true ? `${withEst} (stale — compacted)` : withEst
   }
 
   const layout = (): {
@@ -778,7 +779,7 @@ export function BreakdownPanel(props: {
       L.gutter +
       fit(money(costOf(e.sessionID)), L.costW) +
       L.gutter +
-      updatedCell(e.updatedAt, e.compactStale === true, L.updW)
+      updatedCell(e.updatedAt, e.compactStale === true, L.updW, e.est === true)
     )
   }
 
@@ -983,6 +984,14 @@ export function BreakdownPanel(props: {
                 },
                 get children() {
                   return mutedText(() => " * stale - compacted")
+                },
+              }),
+              comp(Show, {
+                get when() {
+                  return data().rows.some((e) => e.est === true)
+                },
+                get children() {
+                  return mutedText(() => " e est - before first step")
                 },
               }),
               comp(Show, {

@@ -124,7 +124,7 @@ export default Plugin.define({
         const share = (root.ctx / root.usable) * 100
         setPill({
           sessionID: session.id,
-          label: `${share.toFixed(0)}% ctx`,
+          label: `${share.toFixed(0)}% ctx${root.est ? " (est)" : ""}`,
           tone:
             share >= PILL_DANGER_PERCENT
               ? "danger"

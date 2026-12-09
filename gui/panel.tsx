@@ -1041,6 +1041,7 @@ export function ContextPanel(props: { session: MountedSession }) {
                   {row().usable > 0
                     ? ` / ${fmt(row().usable)} (${percent(row().ctx, row().usable)})`
                     : ""}
+                  {row().est ? " (est)" : ""}
                 </span>
               </div>
 

@@ -44,9 +44,10 @@ export function Sidebar(props: { entry: () => StateEntry | null }) {
     const x = e()
     if (!x) return ""
     const d = denom()
+    const est = x.est === true ? " (est)" : ""
     return `${x.model ?? "?"} · ${fmt(num(x.ctx))}${
       d ? ` / ${fmt(d)}` : ""
-    }${d ? ` (${pct(num(x.ctx))})` : ""}`
+    }${d ? ` (${pct(num(x.ctx))})` : ""}${est}`
   }
 
   // One muted category row. The accessor is called INSIDE the getter: the row

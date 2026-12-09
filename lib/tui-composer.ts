@@ -45,11 +45,12 @@ export function ComposerStatus(props: {
   const label = () => {
     const s = status()
     if (!s) return ""
-    if (!props.showDetails()) return s.label
+    const est = s.est ? " (est)" : ""
+    if (!props.showDetails()) return s.label + est
     const e = props.entry()
     const ctx = typeof e?.ctx === "number" ? e.ctx : 0
     const usable = typeof e?.usable === "number" ? e.usable : 0
-    return `${s.label} ${fmt(ctx)}/${fmt(usable)}`
+    return `${s.label} ${fmt(ctx)}/${fmt(usable)}${est}`
   }
 
   return c(Show, {

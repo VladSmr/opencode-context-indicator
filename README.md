@@ -11,7 +11,7 @@ The package ships a **dual V1 + V2 plugin**, an optional TUI module (`./tui`:
 live sidebar, composer capsule, zero-LLM `/cx` panel with measured contributors
 and redacted export) and an **experimental Desktop GUI part**
 (`./gui-experimental`: side-panel tab + composer pill). V2 is tested against
-**opencode 2.4.5 / OpenTUI 0.9.13** (and on the 2.2.0-2.2.5 Desktop CLI); V1
+**opencode 2.5.0 / OpenTUI 0.9.13** (and on the 2.2.0-2.2.5 Desktop CLI); V1
 against 1.18.29+. **V1 is feature-frozen** (bug fixes only).
 
 The `/cx` panel (terminal TUI) renders the family view compactly — the
@@ -622,7 +622,7 @@ behaves like an npm install ([Live sidebar](#live-sidebar)).
 * **OpenCode ≥ 1.18.29** for V1. **V1 is feature-frozen** (bug fixes only): it
   relies on `experimental.chat.*` hooks, and if those change or stop firing the
   breakdown falls back to throttled `session.messages` fetches.
-* **OpenCode ≥ 2.2.3** for V2 with TUI surfaces (verified on **2.4.5** /
+* **OpenCode ≥ 2.2.3** for V2 with TUI surfaces (verified on **2.5.0** /
   OpenTUI **0.9.13**, and on the 2.2.0-2.2.5 Desktop CLI). Server-only V2 works on
   2.0.16+. The TUI module is typed against
   the host's OpenTUI generation, so older hosts (0.7, 0.6) may not load it.
@@ -632,6 +632,11 @@ behaves like an npm install ([Live sidebar](#live-sidebar)).
 * **Desktop GUI part** (optional, experimental): opencode 2.2.0+ with the GUI
   plugin API. The prebuilt bundle adds no runtime dependency; without the API the
   export is not loaded and everything else keeps working.
+* **opencode 2.5.0 `plugin.use` policy** (only if you use it): 2.5.0 tightened how
+  `plugin.use` allow/deny rules resolve npm installs. A plain package name needs no
+  change, but a `file://`, `git:`/`github:` or alias source now needs an explicit
+  allow rule for that **exact** source - wildcards no longer match git/url sources.
+  The package itself is unaffected (it ships no install hook).
 * **Developing in a checkout**: `npm install` may print `WARN EBADENGINE` for
   `@opentui/core` (`node >= 26.4.0`; the repo runs on Node 20/22). The plugin
   itself runs in the host's Bun.
@@ -693,7 +698,7 @@ event / hook path must never throw into the caller.
 
 ```bash
 npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T83 + T57l + T80a-b + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T85 + T57l + T80a-b + T85b + GUI gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -716,7 +721,7 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 | (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and the two shipped docs (`internals.md`, `basics.md`) only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T83, T57l, T80a-b | **193 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math or the lifetime totals |
+| (d) unit harness T1-T85, T57l, T80a-b, T85b | **196 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), the Round 9 TODO A compaction-hook model-identity guard for old hosts and the B17 estimated-first-write path with its no-fake-stale rule (T84-T85), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math or the lifetime totals |
 | (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `docs/basics.md`, `package.json`, the GUI build config) or the test tree | compliance |
 | (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` and `docs/basics.md` are text-scanned with it) | English-only source rule |
 | (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
@@ -785,7 +790,7 @@ repo inactivity — a push or manual run re-enables them):
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
    entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
 2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 193 unit checks, via the esbuild
+3. `test/prepublish.mjs` - gates **(a)-(h)**, 196 unit checks, via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
 4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift

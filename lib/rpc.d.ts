@@ -55,6 +55,11 @@ export interface DesktopRow {
   readonly startedAt?: string
   /** The session was compacted after this measurement. */
   readonly stale: boolean
+  /**
+   * B17: the ctx figure is a char estimate from the context hook (no provider
+   * usage yet). Optional on the wire: an older server does not emit it.
+   */
+  readonly est?: boolean
   /** Context tokens BEFORE the most recent compaction (B9); 0 when absent. */
   readonly preCtx: number
   /** Usable window at the time of capture; 0 when no preCompaction was recorded. */

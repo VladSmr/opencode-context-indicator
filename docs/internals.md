@@ -157,7 +157,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.4.5 (the merged PR #51271 description
+released host from 2.1.4 through 2.5.0 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the
@@ -165,6 +165,14 @@ The unreleased `v2` branch has a different share and drops the
 `node test/drift-watch.mjs` parses the released tag's `compaction.ts` and
 `model-request.ts` and fails when this formula changes, so the plugin cannot
 silently drift between manual audits.
+
+The compaction HOOK's own `context.model` is unreliable on hosts <= 2.4.5: the
+compaction request could be stamped with a different model than the session
+(upstream #68836, fixed in 2.4.6). Since the model selects the denominator, the
+hook keeps a model/provider already learned from a real step/context measurement
+and only adopts the hook's identity when nothing is known yet (a background
+compaction job or `oc run "/compact"` that ran no step, where it is the best
+available signal). See `onV2Compaction` in `lib/v2.js`.
 
 A `compaction.buffer` configured in opencode itself (a token count or, since
 2.2.5, a percentage such as `"20%"`) **is** honoured: the plugin API exposes no
@@ -326,7 +334,11 @@ reserved for compaction), `limit` (context window), `reasoning`,
 `categories{user,assistant,reasoning,toolArgs,toolOut,system,toolSchemas,other}`,
 `source` (provenance: `context-hook` / `compaction-hook` (V2) / `transform` /
 `system-transform` (V1) / `client-context` / `snapshot` - any hook-family source
-wins, a fallback never overwrites it), `toolOutByTool` (per-tool repeated-output
+wins, a fallback never overwrites it), `est` (B17: `true` while `ctx`/`input` are
+a char estimate written by the context hook before the first completed step - the
+lowest tier: an est write never overwrites a non-est entry, never rotates the
+`/context-diff` baseline, and the first provider-exact write clears it; every
+surface prints `(est)`), `toolOutByTool` (per-tool repeated-output
 estimate), `reclaim` (duplicate tool output, bounded), `cacheRead`/`cacheWrite`
 (provider-reported prompt-cache tokens; the B21 hit rate is `cacheRead / input` —
 the plugin normalises the host's WIRE `tokens` to the full prompt first

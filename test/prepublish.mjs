@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T83, T57l, T80a-b (193 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T85, T57l, T80a-b, T85b (196 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -3430,6 +3430,142 @@ check("T83 usage.updated handler: lifetime written, measured fields preserved", 
   );
 });
 
+// T84 - Round 9 TODO A: the compaction hook's `model` is unreliable on hosts
+// <= 2.4.5 (anomalyco/opencode#68836). It must NOT overwrite a model already
+// learned from a real step/context measurement - that model drives the
+// denominator (getUsableContext), so a rogue hook model would break the %.
+check("T84 compaction hook: does not clobber a known model with a rogue hook model", () => {
+  const sid = "ses_T84";
+  mod.modelLimits.set("test-provider:model-alpha", { context: 200000, input: 0, output: 32000 });
+  mod.modelLimits.set("test-provider:model-rogue", { context: 100000, input: 0, output: 16000 });
+  // A real measurement already ran: counters + a known model from the context hook.
+  mod.lastKnownCtxCache.set(sid, 4000);
+  mod.lastKnownInputCache.set(sid, 4000);
+  mod.lastKnownReasoningCache.set(sid, 0);
+  quietErr(() =>
+    mod.onV2Context({
+      sessionID: sid,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      system: [],
+      tools: {},
+      model: { id: "model-alpha", providerID: "test-provider" },
+    }),
+  );
+  // The compaction payload carries a DIFFERENT model (the old-host bug).
+  const t84Err = quietErr(() =>
+    mod.onV2Compaction({
+      sessionID: sid,
+      messages: [{ role: "user", content: [{ type: "text", text: "u".repeat(40) }] }],
+      system: [],
+      tools: {},
+      model: { id: "model-rogue", providerID: "test-provider" },
+    }),
+  );
+  const e = read()[sid];
+  const want = mod.getUsableContext("test-provider", "model-alpha");
+  assert(t84Err.length === 0, `no errors: ${t84Err.join(" | ")}`);
+  assert(e && e.model === "model-alpha", `known model preserved, got ${e && e.model}`);
+  assert(
+    e.usable === want.usable,
+    `denominator stays model-alpha, got ${e.usable} want ${want.usable}`,
+  );
+  mod.modelLimits.delete("test-provider:model-alpha");
+  mod.modelLimits.delete("test-provider:model-rogue");
+});
+
+// T85 - B17: the context hook writes an ESTIMATED entry before the first
+// completed step (marked est), the first provider-exact write replaces it (est
+// cleared), an est write never clobbers a real entry, and an est-only entry
+// never lets a no-op compaction stamp a fake stale badge.
+check("T85 B17 est write: appears first, exact replaces it, no fake stale", () => {
+  const sid = "ses_T85";
+  mod.modelLimits.set("test-provider:model-alpha", { context: 200000, input: 0, output: 32000 });
+  mod.lastKnownCtxCache.delete(sid);
+  mod.lastKnownInputCache.delete(sid);
+  mod.lastKnownReasoningCache.delete(sid);
+  const payload = {
+    sessionID: sid,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "u".repeat(400) }] },
+      { role: "assistant", content: [{ type: "text", text: "a".repeat(400) }] },
+    ],
+    system: [],
+    tools: {},
+    model: { id: "model-alpha", providerID: "test-provider" },
+  };
+  // No exact counters yet -> the context hook writes an est entry.
+  quietErr(() => mod.onV2Context(payload));
+  let e = read()[sid];
+  assert(e && e.est === true, `est entry written, got ${e && e.est}`);
+  assert(e.ctx > 0 && e.input > 0, `est numerator present: ${e && e.ctx}`);
+  // A provider-exact write replaces the estimate and clears the flag.
+  quietErr(() => mod.writeStateFile(sid, "model-alpha", "test-provider", 1000, 1000, 0));
+  e = read()[sid];
+  assert(e.est === false && e.ctx === 1000, `exact replaces est: est=${e.est} ctx=${e.ctx}`);
+  // A later est write must be refused (a real entry now exists).
+  quietErr(() => mod.onV2Context(payload));
+  e = read()[sid];
+  assert(
+    e.est === false && e.ctx === 1000,
+    `est never clobbers a real entry: est=${e.est} ctx=${e.ctx}`,
+  );
+  // Fresh session with an EST-ONLY entry: a no-op compaction must not stamp stale.
+  const sid2 = "ses_T85N";
+  mod.lastKnownCtxCache.delete(sid2);
+  quietErr(() => mod.onV2Context({ ...payload, sessionID: sid2 }));
+  const estBefore = read()[sid2];
+  assert(estBefore && estBefore.est === true, "second session is est");
+  quietErr(() =>
+    mod.onV2Compaction({
+      sessionID: sid2,
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      system: [],
+      tools: {},
+    }),
+  );
+  const after = read()[sid2];
+  assert(
+    after && after.compactStale !== true,
+    `no fake stale on est-only: ${after && after.compactStale}`,
+  );
+  mod.modelLimits.delete("test-provider:model-alpha");
+});
+
+// T85b - the trailing `session.compacted` EVENT (fallback path, no hook) must
+// ALSO ignore an est-only entry: no fake stale and no invented "before
+// compaction" baseline for a session that was never really measured.
+await b9Check("T85b session.compacted fallback ignores an est-only entry", async () => {
+  const sid = "ses_T85E";
+  mod.lastKnownCtxCache.delete(sid);
+  mod.lastKnownInputCache.delete(sid);
+  mod.lastKnownReasoningCache.delete(sid);
+  mod.modelLimits.set("test-provider:model-alpha", { context: 200000, input: 0, output: 32000 });
+  quietErr(() =>
+    mod.onV2Context({
+      sessionID: sid,
+      messages: [{ role: "user", content: [{ type: "text", text: "u".repeat(400) }] }],
+      system: [],
+      tools: {},
+      model: { id: "model-alpha", providerID: "test-provider" },
+    }),
+  );
+  const est = read()[sid];
+  assert(est && est.est === true, "est entry seeded");
+  // No hook ran; the event fallback must not borrow the estimate.
+  await mod.handleV2Event(mockCtx, {
+    type: "session.compacted",
+    id: "evtT85E",
+    data: { sessionID: sid },
+  });
+  const after = read()[sid];
+  assert(
+    after && after.compactStale !== true,
+    `no fake stale from the event: ${after && after.compactStale}`,
+  );
+  assert(!after?.preCompaction, `no invented preCompaction: ${JSON.stringify(after?.preCompaction)}`);
+  mod.modelLimits.delete("test-provider:model-alpha");
+});
+
 // T67 - familyVisibility() (2.0.4 Desktop): collapsing a branch hides its
 // DESCENDANTS in every sort mode while the toggled row and the root stay
 // visible. The panel filters first and sorts after, so this is mode-agnostic.
@@ -3606,7 +3742,7 @@ check("T29 subagent roll-up survives a child idle, swept by the parent idle", ()
 // to the schema or only to the builder would silently arrive as undefined in
 // the panel.
 const DESKTOP_ROW_KEYS_EXPECTED = [
-  "agent", "assistant", "ctx", "depth", "input", "lifetime", "lifetimeCost", "modelID", "other", "parentID",
+  "agent", "assistant", "ctx", "depth", "est", "input", "lifetime", "lifetimeCost", "modelID", "other", "parentID",
   "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
   "sessionID", "source", "startedAt", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
   "updatedAt", "usable", "user",
@@ -3627,9 +3763,9 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
   assert(
     schema.required.slice().sort().join(",") ===
       schemaKeys
-        .filter((key) => !["startedAt", "depth", "lifetime", "lifetimeCost"].includes(key))
+        .filter((key) => !["startedAt", "depth", "lifetime", "lifetimeCost", "est"].includes(key))
         .join(","),
-    "every row property except startedAt/depth/lifetime must be required",
+    "every row property except startedAt/depth/lifetime/lifetimeCost/est must be required",
   );
   assert(
     !schema.required.includes("startedAt") &&
@@ -4840,6 +4976,13 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
     const narrow = tuiData.updatedCell(iso, true, 8);
     assert(narrow.length === 8, `narrow cell must fill 8 columns, got ${narrow.length}`);
     assert(narrow.endsWith(" *"), `narrow stale marker lost: ${narrow}`);
+    // B17: the " e" est marker survives the width too (same 2-char budget).
+    const est = tuiData.updatedCell(iso, false, 10, true);
+    assert(est.length === 10, `est cell must fill 10 columns, got ${est.length}`);
+    assert(est.endsWith(" e"), `est marker must survive: ${est}`);
+    const estNarrow = tuiData.updatedCell(iso, false, 8, true);
+    assert(estNarrow.length === 8, `narrow est cell must fill 8 columns, got ${estNarrow.length}`);
+    assert(estNarrow.endsWith(" e"), `narrow est marker lost: ${estNarrow}`);
   });
 
   check("T40 contributorLine: unit + readable bucket label", () => {
@@ -6485,7 +6628,7 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 }
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T83, T57l, T80a, T80b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T85, T57l, T80a, T80b, T85b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear

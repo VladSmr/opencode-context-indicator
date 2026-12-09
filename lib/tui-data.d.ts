@@ -63,6 +63,12 @@ export interface StateEntry {
   /** True while the entry still shows pre-compaction numbers. */
   compactStale?: boolean
   /**
+   * B17: true while ctx/input are a char ESTIMATE from the context hook (no
+   * provider usage yet - shown before the first completed step). Every surface
+   * prints "(est)". A provider-exact write clears it.
+   */
+  est?: boolean
+  /**
    * Snapshot of the context BEFORE the most recent compaction (B9).
    * Lives INSIDE the session entry and rotates away with family eviction.
    * A newer compaction REPLACES it with fresh values. A no-op compaction on a
@@ -104,6 +110,8 @@ export declare const POLL_MS: number
 export interface ComposerStatus {
   percent: number
   label: string
+  /** B17: the percentage is a char estimate (context hook), not provider usage. */
+  est?: boolean
   tone?: "warning" | "danger"
 }
 export declare const COMPOSER_WARN_PERCENT: number
@@ -157,6 +165,7 @@ export declare function updatedCell(
   iso: string | undefined,
   stale: boolean | undefined,
   width: number,
+  est?: boolean,
 ): string
 export declare function panelLayout(panelWidth: number | undefined): {
   roleW: number

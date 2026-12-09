@@ -4,7 +4,27 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
-## 2.0.8 - 2026-12-07
+## 2.0.8 - 2026-12-08
+
+- **Estimated indicator from the first message (B17).** Before the first step
+  completes there is no provider-reported usage, so the pill / sidebar / `/cx`
+  showed nothing between "message sent" and "first reply". The context hook now
+  writes an ESTIMATED entry (the same char heuristic as the categories) as soon
+  as a request is assembled, so a number appears immediately. It is labelled
+  `(est)` on every surface (TUI composer, sidebar header, `/cx` header + per-row
+  marker, Desktop panel header and composer pill) and the first provider-exact
+  step replaces it. The estimate is the LOWEST provenance tier: it never
+  overwrites an entry another instance measured exactly, it never rotates the
+  `/context-diff` baseline, and a no-op compaction on an est-only session does
+  not stamp a fake "stale" badge.
+
+- **Compaction no longer trusts a rogue hook model (Round 9).** On opencode
+  hosts <= 2.4.5 the compaction hook could be stamped with a model different
+  from the session's (#68836, fixed upstream in 2.4.6). Because that model
+  drives the percentage denominator, the hook now keeps a model/provider already
+  learned from a real step/context measurement and only adopts the hook's
+  identity when nothing is known yet (a background compaction job that ran no
+  step). Correct percentages on old hosts, no change on current ones.
 
 - **Cumulative session token total (lifetime).** `ctx` is the current window
   fill, so after a compaction it legitimately drops - there was no figure for
@@ -18,6 +38,17 @@ matrix; everything below concerns the V2 path unless stated otherwise.
   the root session's own figure in the header meta. The figure is inherited by
   writes that do not carry it and only ever grows (an out-of-order mirror write
   cannot move it backwards).
+
+- **Host alignment: opencode 2.5.0.** DevDependency pin `@opencode/plugin`
+  2.4.6 -> 2.5.0 (types only; no runtime dependency). 2.5.0 has NO breaking
+  plugin-API change: the `@opencode/plugin` type surface is byte-identical to
+  2.4.6 (only the bundled `@opencode/*` versions and the `@opencode/theme` peer
+  moved), and `@opencode/schema` added only the experimental `mcp_apps` flag plus
+  MCP-app config - the `session.usage.*` payloads, the compaction ceiling
+  (reserve = max(15%, 16k), output cap 256k) and the JS TUI surface (OpenTUI
+  stays 0.9.13, slots unchanged) are all unchanged. The one plugin-facing change
+  (2.5.0) is a stricter `plugin.use` policy (#69172) that affects git/url plugin
+  sources. `drift-watch --strict` is clean against 2.5.0.
 
 ## 2.0.7 - 2026-12-06
 
