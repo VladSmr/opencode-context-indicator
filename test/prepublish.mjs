@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T85, T57l, T80a-b, T85b (196 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T88b, T57l, T80a-b, T85b (201 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -3563,6 +3563,18 @@ await b9Check("T85b session.compacted fallback ignores an est-only entry", async
     `no fake stale from the event: ${after && after.compactStale}`,
   );
   assert(!after?.preCompaction, `no invented preCompaction: ${JSON.stringify(after?.preCompaction)}`);
+  // nit-3: a no-op compaction of a never-measured session writes nothing, so it
+  // must not append a bogus "COMPACTED ... 0/0" final-summary note either.
+  let logText = "";
+  try {
+    logText = readFileSync(process.env.OPENCODE_CONTEXT_INDICATOR_LOG_FILE, "utf8");
+  } catch {
+    /* log may not exist yet - absence is fine */
+  }
+  assert(
+    !logText.includes(`COMPACTED session=${sid}`),
+    "a no-op est-only compaction must not log a COMPACTED summary",
+  );
   mod.modelLimits.delete("test-provider:model-alpha");
 });
 
@@ -4983,6 +4995,14 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
     const estNarrow = tuiData.updatedCell(iso, false, 8, true);
     assert(estNarrow.length === 8, `narrow est cell must fill 8 columns, got ${estNarrow.length}`);
     assert(estNarrow.endsWith(" e"), `narrow est marker lost: ${estNarrow}`);
+  });
+
+  check("T86 updatedCell: stale wins over est (a stale row IS measured)", () => {
+    const iso = "2026-09-29T18:51:54.013Z";
+    const both = tuiData.updatedCell(iso, true, 10, true);
+    assert(both.length === 10, `cell must fill 10 columns, got ${both.length}`);
+    assert(both.endsWith(" *"), `a stale+est row must show the stale marker: ${both}`);
+    assert(!both.endsWith(" e"), `est must not override stale: ${both}`);
   });
 
   check("T40 contributorLine: unit + readable bucket label", () => {
@@ -6627,8 +6647,128 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
   });
 }
 
+// ---------------------------------------------------------------------------
+// T87/T88 (2.1.0) - the tombstone store (B6/B5) and the est pre-check (nit-1).
+// ---------------------------------------------------------------------------
+{
+  const stateMod = await import(pathToFileURL(join(repoRoot, "lib", "state.js")).href);
+
+  check("T87 TombstoneStore: re-add refreshes recency, cap evicts the oldest", () => {
+    const s = new stateMod.TombstoneStore(2, 60_000);
+    s.add("a");
+    s.add("b");
+    s.add("a"); // B5: re-add moves "a" to the tail instead of keeping its slot
+    s.add("c"); // cap overflow must evict "b" (now the oldest), not "a"
+    assert(s.has("a") && s.has("c"), `a and c must survive, got ${[...s].join(",")}`);
+    assert(!s.has("b"), "b must be the oldest and evicted");
+    assert(s.size === 2, `size must stay at the cap, got ${s.size}`);
+  });
+
+  check("T87b TombstoneStore: membership expires after the TTL", () => {
+    const s = new stateMod.TombstoneStore(10, 0); // expires immediately
+    s.add("x");
+    assert(!s.has("x"), "an entry past its TTL must not be a tombstone");
+    assert(s.size === 0, `expired entries must be pruned, got ${s.size}`);
+    const s2 = new stateMod.TombstoneStore(10, 60_000);
+    s2.add("y");
+    assert(s2.has("y"), "a fresh entry must still be a tombstone");
+  });
+
+  check("T88 nit-1: an est write is refused before the lock when a real entry exists", () => {
+    // Seed the shared file with a REAL (non-est) measurement for the session.
+    writeFileSync(
+      HARNESS_STATE,
+      JSON.stringify({
+        ses_nit1: {
+          sessionID: "ses_nit1",
+          model: "model-alpha",
+          providerID: "test-provider",
+          ctx: 100,
+          input: 100,
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+      "utf8",
+    );
+    // Hold a FRESH lock: the old code would reach acquireLock, burn its retries
+    // and log "state lock busy". The pre-check must return BEFORE that, i.e. the
+    // refusal has to be independent of (and faster than) the lock path.
+    const lockPath = `${HARNESS_STATE}.lock`;
+    writeFileSync(lockPath, "held-by-test", "utf8");
+    const logBefore = (() => {
+      try {
+        return readFileSync(process.env.OPENCODE_CONTEXT_INDICATOR_LOG_FILE, "utf8");
+      } catch {
+        return "";
+      }
+    })();
+    let written;
+    try {
+      written = stateMod.writeStateFile(
+        "ses_nit1",
+        "model-alpha",
+        "test-provider",
+        1,
+        1,
+        0,
+        { est: true },
+      );
+    } finally {
+      try { unlinkSync(lockPath); } catch { /* already gone */ }
+    }
+    assert(written === false, "an est write must be refused before the lock");
+    const logAfter = (() => {
+      try {
+        return readFileSync(process.env.OPENCODE_CONTEXT_INDICATOR_LOG_FILE, "utf8");
+      } catch {
+        return "";
+      }
+    })();
+    assert(
+      !/state lock busy[^\n]*ses_nit1/.test(logAfter.slice(logBefore.length)),
+      "the refusal must happen before acquireLock (no lock-busy log)",
+    );
+    const entry = read()["ses_nit1"];
+    assert(entry && entry.est !== true, "the est flag must not be set on a real row");
+    assert(entry.ctx === 100, `the real numbers must survive, got ${entry.ctx}`);
+  });
+
+  check("T88b nit-1: an est write is ALLOWED over an existing est entry", () => {
+    // The inverse of the guard: an estimate must be refreshable (est -> est).
+    // A `=== true` typo in the pre-check would freeze the first estimate forever.
+    writeFileSync(
+      HARNESS_STATE,
+      JSON.stringify({
+        ses_nit1b: {
+          sessionID: "ses_nit1b",
+          model: "model-alpha",
+          providerID: "test-provider",
+          ctx: 50,
+          input: 50,
+          est: true,
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+      "utf8",
+    );
+    const written = stateMod.writeStateFile(
+      "ses_nit1b",
+      "model-alpha",
+      "test-provider",
+      70,
+      70,
+      0,
+      { est: true },
+    );
+    assert(written === true, "an est write over an est entry must commit");
+    const entry = read()["ses_nit1b"];
+    assert(entry && entry.est === true, "the refreshed estimate must keep the est flag");
+    assert(entry.ctx === 70, `the estimate must refresh, got ${entry.ctx}`);
+  });
+}
+
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T85, T57l, T80a, T80b, T85b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T88b, T57l, T80a, T80b, T85b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear

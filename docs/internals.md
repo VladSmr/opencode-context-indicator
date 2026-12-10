@@ -87,13 +87,13 @@ rewrites the snapshot.
 **Deleted sessions are dropped immediately.** A `session.deleted` event removes
 the session's `state.json` entry - and every entry under it in the `parentID`
 chain - instead of waiting for the 7-day tombstone prune, so the row leaves the
-`/cx` picker and the Desktop panel at once. The removed IDs are remembered for
-the lifetime of the instance (the host never reuses an ID), so a late idle/step
-write, or a child that was still running when its parent was deleted, cannot
-recreate the row - without that barrier it came back as a phantom ROOT session.
-A state lock that is busy at delete time queues the removal for the next write
-instead of losing it. The 7-day tombstone remains as the backstop for sessions
-that vanish without an event.
+`/cx` picker and the Desktop panel at once. The removed IDs are remembered in a
+bounded `TombstoneStore` (own 512-slot budget, 7-day TTL, refresh-on-re-add), so
+a late idle/step write - or a child that was still running when its parent was
+deleted - cannot recreate the row, while a tombstone can never pin a slot
+forever or hide a live id indefinitely. A state lock that is busy at delete time
+queues the removal for the next write instead of losing it. The 7-day tombstone
+remains as the backstop for sessions that vanish without an event.
 
 ## V2 recursive family aggregation (B19)
 
@@ -157,7 +157,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.5.0 (the merged PR #51271 description
+released host from 2.1.4 through 2.5.1 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the

@@ -988,7 +988,9 @@ export function BreakdownPanel(props: {
               }),
               comp(Show, {
                 get when() {
-                  return data().rows.some((e) => e.est === true)
+                  return data().rows.some(
+                    (e) => e.est === true && e.compactStale !== true,
+                  )
                 },
                 get children() {
                   return mutedText(() => " e est - before first step")

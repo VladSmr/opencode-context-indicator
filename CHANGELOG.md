@@ -4,6 +4,50 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.1.0 - 2026-12-10
+
+Ships the 2.0.9 work below (B17 estimate, Round 9 model guard, host
+alignment to 2.5.0 — never published separately) plus the following.
+
+- **Tombstones no longer pin map slots (B6), and a re-added id is no longer
+  stuck in its old FIFO slot (B5).** `prunedSessions` / `pendingPruneRoots`
+  moved from plain insertion-order `Set`s to a bounded `TombstoneStore`: its
+  own cap, a TTL tied to the 7-day state.json tombstone window, refresh-on-
+  re-add (delete + re-insert moves the id to the tail with a fresh expiry), and
+  expiry on read. A deleted session can no longer occupy one of the 512 slots
+  forever and starve live ids, while a re-queued root lives as long as the
+  on-disk tombstone it mirrors.
+
+- **Cheaper refused estimate writes (nit-1).** An estimated (pre-first-step)
+  write now checks the mtime-cached shared snapshot BEFORE acquiring the state
+  lock: when a real (non-est) entry already exists, the write returns without a
+  locked read. The authoritative guard under the lock is unchanged.
+
+- **Stale marker wins over the estimate marker (nit-2).** `updatedCell` prints
+  ` *` for a stale (pre-compaction) row even when it is also flagged `est`.
+  A stale row carries a REAL pre-compaction measurement, so labelling it
+  `(est)` was wrong; the legend now advertises ` e` only for rows that actually
+  render it (est and not stale).
+
+- **No phantom compaction note (nit-3).** A `session.compacted` event on a
+  never-measured / est-only session already skipped the state write; it no
+  longer logs a bogus `COMPACTED ... 0/0` final-summary line either.
+
+- **Host re-verified: opencode 2.5.1.** The Desktop 2.5.1 update is a follow-up
+  to 2.5.0 (no GitHub release notes; 64 commits, the large majority test-flake and
+  timer cleanup). Nothing plugin-facing moved: its `workspaces.catalog` still pins
+  `@opentui/*` 0.9.13, `packages/plugin` differs only in the version field and one
+  icon-name file (no code change), and `compaction.ts` / `model-request.ts` are
+  byte-identical to 2.5.0. So the OpenTUI pin, the devDependency
+  `@opencode/plugin` 2.5.0 (still the latest on npm; 2.5.1 is not published) and
+  the compaction ceiling (reserve = max(15%, 16k), output cap 256k) all remain
+  correct - no code or dependency change.
+
+- **Verified, no code change needed:** the cache-trio pairing gate (`cacheInput
+  === input` before printing a hit rate; a silently changed `input` no longer
+  mixes with an old cache report) and the `preCompaction` block in the redacted
+  export are already implemented and covered (T73Y/T73F, T14c).
+
 ## 2.0.9 - 2026-12-09
 
 - **Estimated indicator from the first message (B17).** Before the first step
