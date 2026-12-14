@@ -268,6 +268,34 @@ An absent or empty payload keeps the full sweep, and `session.deleted` keeps
 the full sweep even when it names background children (deletion kills the
 subtree).
 
+## The usage pill toggle (2.1.2)
+
+The Desktop pill's visibility (issue #1) is a persisted GLOBAL store the
+plugin declares in `Plugin.define({ stores })`:
+`pill: Store.global(Schema.Struct({ visible: Schema.Boolean }), { visible:
+true })`. The host loads declared global stores BEFORE setup and keeps them
+in its Storage, so the choice survives a Desktop restart. The pill is always
+REGISTERED; its `show()` reads `ctx.stores.pill.value.visible` on every
+render (the host tracks the store reactively in the window, so a toggle
+re-renders instantly), and the same visibility drives the 5 s poll: hidden ->
+the timer is stopped and the label cleared; shown again -> an immediate
+refresh plus a fresh timer (`onCleanup` still clears whatever timer is live).
+One action (`togglePill`) flips the store with `update` and re-applies the
+visibility - the new state is computed BEFORE the write and passed into the
+re-apply step, so the poll lifecycle never depends on reading the store back
+right after writing it (the host applies writes in call order; a read-back
+after a write is not part of the documented contract). Both entries wrap the
+action lazily (`run: () => togglePill()`): a bare property reference would be
+dereferenced while the factory object is built, and the host's first
+factory run is not contractually deferred past `setup`, where the const is
+not initialized yet. The + menu item ("Usage pill") and the `/pill` slash
+command ("Toggle usage pill") both run it. The SDK's + menu item has no
+checkmark field, so the current state rides in the item's muted
+`description` detail ("Shown"/"Hidden"). The TUI is untouched: the composer
+capsule keeps rendering per data, as in 2.1.1. Moving the pill is not
+supported - its position is fixed by the host's composer pill region, which
+exposes no alignment API.
+
 ## Why npm installs stay live
 
 OpenCode skips its Solid/JSX transform for any file inside a `node_modules`

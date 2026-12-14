@@ -474,7 +474,9 @@ and polling recovers when the background server restarts. Per-request cost:
 
 ### Install
 
-The Desktop part loads from the same plugin entry - nothing extra to configure:
+The Desktop part loads from the same plugin entry - no configuration is
+needed; the usage pill is toggled from the app itself (see
+[Hide the usage pill](#hide-the-usage-pill)):
 
 ```jsonc
 {
@@ -611,7 +613,7 @@ Add the package name to the `plugin` array in your `opencode.json`:
 
 ### Local file (no npm)
 
-Copy `index.js`, the whole `lib/` directory (22 files) and, for the TUI
+Copy `index.js`, the whole `lib/` directory and, for the TUI
 surfaces, `tui.ts` into `~/.config/opencode/plugins/`, keeping `lib/` next to the
 plugin file so relative imports resolve. A missing module only disables the
 surface that imports it; the server part stops loading if one of its own imports
@@ -649,11 +651,27 @@ behaves like an npm install ([Live sidebar](#live-sidebar)).
 
 ---
 
-## Configuration
+## Hide the usage pill
 
-There are **no user-facing plugin options**. The plugin reads the merged
-OpenCode configuration only to *harvest* model limits and explicit pricing (the
-V1 `config` hook; the V2 model registry).
+The package ships **no config-file options** (the environment overrides like
+`OPENCODE_CONTEXT_INDICATOR_STATE_FILE` below are not plugin options). The
+usage pill is toggled from the app itself (Desktop, since 2.1.2):
+
+* the `+` menu of the side region lists a **Usage pill** item, or
+* the command palette and the composer offer the **`/pill`** slash command
+  ("Toggle usage pill").
+
+Both run the same toggle action: the pill above the composer appears or
+disappears immediately (no reload), and a hidden pill also stops its 5 s
+background poll. The choice **persists across Desktop restarts**. The pill is
+visible by default.
+
+**Desktop-only.** The TUI composer capsule always shows (it duplicates the
+TUI's always-visible sidebar). **No placement option.** Moving the pill is not
+supported: its position is fixed by the host's composer pill region, which
+exposes no alignment API. Otherwise the plugin reads the merged OpenCode
+configuration only to *harvest* model limits and explicit pricing (the V1
+`config` hook; the V2 model registry).
 
 ---
 
@@ -704,7 +722,7 @@ event / hook path must never throw into the caller.
 
 ```bash
 npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T101 + T57l + T80a-b + T85b + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T105 + T57l + T80a-b + T85b + GUI gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -727,11 +745,11 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 | (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and the two shipped docs (`internals.md`, `basics.md`) only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T101, T57l, T80a-b, T85b | **214 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), the Round 9 TODO A compaction-hook model-identity guard for old hosts and the B17 estimated-first-write path with its no-fake-stale and no-phantom-note rules (T84-T85), the bounded tombstone store with its TTL and re-add refresh (B6/B5, T87), the estimate pre-check and stale-over-est marker precedence (nit-1/2, T88/T86), the Round 15 run-end dedup (one persist per run across `session.idle` / `session.execution.succeeded`, re-armed by step.ended/execution.started, expired marks re-persist, succeeded writes the idle state shape, the sweep outside the dedup gate T101, T89-T94), the B10 background-child sweep protection (named children and their subtrees survive a root idle, deleted sessions still sweep everything, T95-T97), the B20 compaction-left math and the extended `/cx` compact line (T98/T99) and the B22 compaction-anchored pill thresholds (T39/T100), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math, the tombstone store, the lifetime totals, the run-end dedup, the background-child sweep, the compaction-left line or the pill thresholds |
+| (d) unit harness T1-T105, T57l, T80a-b, T85b | **218 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), the Round 9 TODO A compaction-hook model-identity guard for old hosts and the B17 estimated-first-write path with its no-fake-stale and no-phantom-note rules (T84-T85), the bounded tombstone store with its TTL and re-add refresh (B6/B5, T87), the estimate pre-check and stale-over-est marker precedence (nit-1/2, T88/T86), the Round 15 run-end dedup (one persist per run across `session.idle` / `session.execution.succeeded`, re-armed by step.ended/execution.started, expired marks re-persist, succeeded writes the idle state shape, the sweep outside the dedup gate T101, T89-T94), the B10 background-child sweep protection (named children and their subtrees survive a root idle, deleted sessions still sweep everything, T95-T97), the B20 compaction-left math and the extended `/cx` compact line (T98/T99) and the B22 compaction-anchored pill thresholds (T39/T100), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math, the tombstone store, the lifetime totals, the run-end dedup, the background-child sweep, the compaction-left line or the pill thresholds |
 | (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `docs/basics.md`, `package.json`, the GUI build config) or the test tree | compliance |
 | (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` and `docs/basics.md` are text-scanned with it) | English-only source rule |
 | (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
-| (h) Desktop GUI runtime smoke | loads the built bundle with synthetic host modules and runs `setup()` against a fake window context: the four contributions are registered (`Panel`/`MenuItem`/`Command`/`ComposerPill`), the panel lists its tab only while the host stores the key, the RPC contract is defined, and the pill renders `80% ctx` with the warning tone from an 80/100 row and clears its poll on cleanup | a renamed host member or a changed entry shape loads fine but renders nothing in the Desktop; text-level bundle checks cannot see it |
+| (h) Desktop GUI runtime smoke | loads the built bundle with synthetic host modules and runs `setup()` against a fake window context (the add stub runs every factory eagerly, so a factory dereferencing a not-yet-initialized binding fails the gate): all six contributions are registered (`Panel`, two `MenuItem`s, two `Command`s, `ComposerPill`), the panel lists its tab only while the host stores the key, the RPC contract is defined, and the pill renders `80% ctx` with the warning tone from an 80/100 row; `/pill` and the + menu item flip the persisted store (the pill vanishes or reappears at once and the 5 s poll stops or restarts with it), the menu item's description tracks the state, cleanup clears the live timer, and a second `setup()` with the store still hidden registers everything, renders nothing and starts no poll timer (the + menu still opens the panel) | a renamed host member, a changed entry shape, or a load-order crash in a factory loads fine but renders nothing in the Desktop; text-level bundle checks cannot see it |
 
 **Isolated E2E — `test/e2e-tui.mjs`** (requires the OpenCode CLI)
 
@@ -796,7 +814,7 @@ repo inactivity — a push or manual run re-enables them):
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
    entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
 2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 201 unit checks, via the esbuild
+3. `test/prepublish.mjs` - gates **(a)-(h)**, 218 unit checks, via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
 4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift

@@ -7,19 +7,26 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T101, T57l, T80a-b, T85b (214 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T105, T57l, T80a-b, T85b (218 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
  *       recursive family aggregation (B19: multi-level BFS, depth/session caps,
  *       truncation flags, cycle guards, phantom filter, family category sums,
- *       per-child rows, whole-family worst%, session-cap dedup)
+ *       per-child rows, whole-family worst%, session-cap dedup) plus the
+ *       usage pill toggle (2.1.2): persisted-store source pins (T102-T105)
  *   (e) corporate-identifier scan (lib/, gui/, test/ and the published surface)
  *   (f) non-English scan - no non-ASCII letters (any language other than
  *       English) anywhere in the published surface or the test tree
  *   (g) Desktop GUI bundle: one CJS file, app-provided modules kept external
  *   (h) Desktop GUI runtime smoke: the built bundle loads with stubbed host
- *       modules and setup() registers panel/menu/command/pill
+ *       modules and setup() registers panel/menu items/commands/pill (the add
+ *       stub runs every factory EAGERLY, so a factory dereferencing a
+ *       not-yet-initialized binding fails here, not in a released window);
+ *       the /pill command and the + menu item flip the persisted store (show()
+ *       and the poll follow instantly, either direction), and a second
+ *       setup() with the store still hidden registers everything, renders
+ *       nothing and starts no poll timer
  *
  * Skip with:  npm publish --ignore-scripts
  *             (useful for testing the pack output without running checks)
@@ -7253,8 +7260,144 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
   });
 }
 
+// ---------------------------------------------------------------------------
+// T102-T105 (2.1.2) - the usage pill TOGGLE (issue #1): a persisted global
+// store drives the Desktop pill (show()-gate + poll lifecycle), one toggle
+// action shared by the + menu item and the /pill slash command, and the TUI
+// composer capsule stays UNTOUCHED (always rendered per data, as in 2.1.1).
+// These are source pins; the RUNTIME behaviour - instant show()/poll flip on
+// the toggle and the store outliving a setup() call (a restart) - is gate
+// (h)'s smoke below.
+// ---------------------------------------------------------------------------
+
+check("T102 pill toggle (GUI): persisted store, one shared action, show()-gate and poll lifecycle", () => {
+  const src = readFileSync(join(repoRoot, "gui", "index.tsx"), "utf8");
+  // The persisted store: a global Store over an object schema, visible first.
+  assert(
+    src.includes("Schema.Struct({ visible: Schema.Boolean })"),
+    "the visibility store must be an object struct schema (visible: boolean)",
+  );
+  assert(
+    src.includes("Store.global(PillVisibility, { visible: true })"),
+    "the store must be global and default to visible",
+  );
+  // Exactly one toggle action, shared by BOTH entries; it flips the persisted
+  // store and re-applies the visibility to the render and the poll.
+  assert(
+    (src.match(/const togglePill = \(\) => \{/g) || []).length === 1,
+    "togglePill must be defined exactly once",
+  );
+  assert(
+    (src.match(/run: \(\) => togglePill\(\),/g) || []).length === 2,
+    "both entries must run the same toggle action via a LAZY wrapper - a bare" +
+      " `run: togglePill` would dereference the const at factory-run time," +
+      " which the host may do during setup, before the const initializes",
+  );
+  assert(
+    src.includes("ctx.stores.pill.update"),
+    "the toggle must flip the persisted store (update)",
+  );
+  assert(
+    (src.match(/applyPillVisibility\(/g) || []).length === 2,
+    "the startup read and the toggle must both apply the visibility (render + poll)",
+  );
+  assert(
+    src.includes("applyPillVisibility(next)"),
+    "the toggle must apply the PRE-COMPUTED state, not a read-back after the write",
+  );
+  // The pill is ALWAYS registered; show() consults the store per render, and
+  // a hidden pill stops its poll instead of quietly polling for nobody.
+  assert(
+    (src.match(/ctx\.add\(\s*ComposerPill/g) || []).length === 1,
+    "ComposerPill must be registered exactly once (outside any gate)",
+  );
+  const showAt = src.indexOf("show: ({ session }) => {");
+  const gateAt = src.indexOf("if (!ctx.stores.pill.value.visible) return undefined");
+  assert(
+    gateAt > showAt && gateAt > 0,
+    "the pill's show() must gate on the persisted store before rendering",
+  );
+  assert(
+    src.includes("stopPillPoll()\n        setPill(undefined)"),
+    "a hidden pill must stop its poll and clear the label",
+  );
+  assert(
+    src.includes("onCleanup(stopPillPoll)"),
+    "the poll must be cleaned up with the window",
+  );
+});
+
+check("T103 pill toggle entries: the + menu item (Usage pill) and the /pill slash command", () => {
+  const src = readFileSync(join(repoRoot, "gui", "index.tsx"), "utf8");
+  assert(
+    (src.match(/id: "usage-pill-toggle"/g) || []).length === 2,
+    "the + menu item and the command must share the usage-pill-toggle id",
+  );
+  assert(src.includes('title: "Usage pill"'), "the + menu item must be titled Usage pill");
+  assert(
+    src.includes('title: "Toggle usage pill"'),
+    "the command must be titled Toggle usage pill",
+  );
+  assert(
+    src.includes('slash: { name: "pill" }'),
+    "the toggle command must be the /pill slash command",
+  );
+  // The SDK's + menu item has no checkmark field; the state rides in the
+  // muted description detail instead.
+  assert(
+    src.includes('? "Shown" : "Hidden"'),
+    "the + menu item must reflect the current state in its description",
+  );
+});
+
+check("T104 the TUI composer capsule is untouched: no option, no gate, no gui-options module", () => {
+  const composer = readFileSync(join(repoRoot, "lib", "tui-composer.ts"), "utf8");
+  assert(
+    !composer.includes("pillEnabledOf") && !composer.includes("gui-options"),
+    "the TUI capsule must not know about the pill toggle (2.1.1 behaviour)",
+  );
+  assert(
+    !existsSync(join(repoRoot, "lib", "gui-options.js")) &&
+      !existsSync(join(repoRoot, "lib", "gui-options.d.ts")),
+    "the dropped option's module must be deleted from lib/",
+  );
+});
+
+check("T105 README and CHANGELOG document the toggle, not a config option", () => {
+  const readme = readFileSync(join(repoRoot, "README.md"), "utf8");
+  assert(readme.includes("Hide the usage pill"), "the README must have the Hide the usage pill section");
+  assert(readme.includes("Usage pill"), "the README must name the + menu item");
+  assert(readme.includes("/pill"), "the README must document the /pill slash command");
+  const lower = readme.toLowerCase();
+  assert(
+    lower.includes("persist"),
+    "the README must say the toggle state persists across Desktop restarts",
+  );
+  assert(
+    lower.includes("desktop-only") || lower.includes("desktop only"),
+    "the README must scope the toggle to Desktop",
+  );
+  assert(
+    lower.includes("always"),
+    "the README must say the TUI capsule always shows",
+  );
+  assert(
+    !readme.includes("pill.enabled") && !readme.includes('"enabled"'),
+    "the README must not document the dropped config option",
+  );
+  const changelog = readFileSync(join(repoRoot, "CHANGELOG.md"), "utf8");
+  assert(
+    changelog.includes("/pill") && changelog.includes("+ menu"),
+    "the CHANGELOG entry must name both toggle entries",
+  );
+  assert(
+    !changelog.includes("pill.enabled"),
+    "the CHANGELOG must not document the dropped config option",
+  );
+});
+
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T101, T57l, T80a, T80b, T85b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T105, T57l, T80a, T80b, T85b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -7381,7 +7524,7 @@ console.log("\n(g) Desktop GUI bundle...");
   }
   // Every module the app provides must stay a require(); a bundled copy would be
   // a second instance.
-  for (const spec of ["solid-js", "solid-js/web", "@opencode/plugin/gui", "@opencode/plugin/rpc"]) {
+  for (const spec of ["solid-js", "solid-js/web", "effect", "@opencode/plugin/gui", "@opencode/plugin/rpc"]) {
     if (!bundle.includes(`require("${spec}")`)) {
       fatal(`${bundleRel} does not require the app-provided "${spec}" - bundled copy?`);
     }
@@ -7657,9 +7800,10 @@ console.log("\n(g) Desktop GUI bundle...");
 // window would.
 //
 // The stubs stand in for code the window injects: solid-js / solid-js/web (the
-// renderer's reactive core), @opencode/plugin/gui (the contribution kinds and
-// Plugin.define) and @opencode/plugin/rpc (Rpc.define). Everything else in the
-// bundle is the real shipped code.
+// renderer's reactive core), @opencode/plugin/gui (the contribution kinds,
+// Plugin.define and Store), effect (Schema, for the store declaration) and
+// @opencode/plugin/rpc (Rpc.define). Everything else in the bundle is the
+// real shipped code.
 // ---------------------------------------------------------------------------
 console.log("\n(h) Desktop GUI runtime smoke...");
 {
@@ -7704,6 +7848,14 @@ console.log("\n(h) Desktop GUI runtime smoke...");
     ComposerPill: { kind: "ComposerPill" },
     usePlugin: () => ({ client: null }),
     Plugin: { define: (spec) => spec },
+    // The declared-store builder: the declaration only records its pieces
+    // (the smoke's fake ctx supplies the runtime Persisted surface itself).
+    Store: { global: (schema, initial) => ({ scope: "global", schema, initial }) },
+  };
+  // effect provides Schema to the window; a store declaration only needs the
+  // constructor to run at module load (Schema.Struct(fields) -> a schema).
+  const effect = {
+    Schema: { Struct: (fields) => ({ fields }), Boolean: { Type: false } },
   };
   let rpcDef = null;
   const rpc = {
@@ -7717,6 +7869,7 @@ console.log("\n(h) Desktop GUI runtime smoke...");
     ["solid-js/web", solidWeb],
     ["@opencode/plugin/gui", guiKinds],
     ["@opencode/plugin/rpc", rpc],
+    ["effect", effect],
   ]);
 
   const realSetInterval = globalThis.setInterval;
@@ -7769,9 +7922,44 @@ console.log("\n(h) Desktop GUI runtime smoke...");
       updatedAt: "2026-01-01T00:00:00.000Z", stale: false,
     },
   ];
+  // A tiny in-memory stand-in for the host's Persisted global store: the same
+  // surface setup() uses (value / ready / set / update), real mutation
+  // semantics (update edits a copy of the current value in place), and state
+  // that OUTLIVES a setup() call - which is what a Desktop restart does to a
+  // declared global store (the host keeps it in its Storage).
+  const makeStoreStub = (initial) => {
+    let current = initial;
+    return {
+      get value() {
+        return current;
+      },
+      ready: () => true,
+      set: (next) => {
+        current = next;
+      },
+      update: (mutate) => {
+        const draft = { ...current };
+        mutate(draft);
+        current = draft;
+      },
+    };
+  };
+  const pillStore = makeStoreStub({ visible: true });
+
   const ctx = {
     id: "window-smoke",
-    add: (kind, factory) => adds.push({ kind, factory }),
+    stores: { pill: pillStore },
+    add: (kind, factory) =>
+      adds.push({
+        kind,
+        factory,
+        // The host may run a function-form factory DURING add() (the first
+        // reactive run is not contractually deferred past setup), so the smoke
+        // invokes it here too: a factory that dereferences a not-yet-
+        // initialized binding (a bare `run: someLaterConst`) must fail THIS
+        // gate, not a released Desktop window.
+        item: typeof factory === "function" ? factory() : factory,
+      }),
     layout: { open: (key, ref, opts) => opens.push({ key, ref, opts }) },
     sessions: { current: () => ({ id: "ses_smoke" }) },
     client: { rpc: (def) => ({ family: async () => ({ rows: fakeRows, def }) }) },
@@ -7785,8 +7973,11 @@ console.log("\n(h) Desktop GUI runtime smoke...");
 
   // --- registration assertions -------------------------------------------
   const kinds = adds.map((a) => a.kind && a.kind.kind);
-  if (kinds.join(",") !== "Panel,MenuItem,Command,ComposerPill") {
-    fail(`setup() registered [${kinds.join(", ")}] - expected Panel, MenuItem, Command, ComposerPill`);
+  if (kinds.join(",") !== "Panel,MenuItem,MenuItem,Command,Command,ComposerPill") {
+    fail(
+      `setup() registered [${kinds.join(", ")}] - ` +
+        "expected Panel, MenuItem (context + pill toggle), Command (cx + /pill), ComposerPill",
+    );
   }
   const entryOf = (kind) => adds.find((a) => a.kind && a.kind.kind === kind);
 
@@ -7815,6 +8006,23 @@ console.log("\n(h) Desktop GUI runtime smoke...");
   const cmdEntry = entryOf("Command").factory();
   if (cmdEntry.slash?.name !== "cx" || typeof cmdEntry.run !== "function") {
     fail(`command entry shape changed: ${JSON.stringify({ slash: cmdEntry.slash, id: cmdEntry.id })}`);
+  }
+  // The pill toggle (issue #1 / 2.1.2): a + menu item and a /pill slash
+  // command running ONE shared action.
+  const factoriesOf = (kind) => adds.filter((a) => a.kind?.kind === kind).map((a) => a.factory());
+  const toggleMenuItem = factoriesOf("MenuItem").find((m) => m.id === "usage-pill-toggle");
+  const pillCommand = factoriesOf("Command").find((c) => c.slash?.name === "pill");
+  if (!toggleMenuItem || !pillCommand) {
+    fail(
+      `the pill toggle entries are missing: menu=${JSON.stringify(toggleMenuItem?.id)} ` +
+        `command=${JSON.stringify(pillCommand?.id)}`,
+    );
+  }
+  if (toggleMenuItem.title !== "Usage pill" || pillCommand.title !== "Toggle usage pill") {
+    fail(
+      `toggle entry titles changed: menu=${JSON.stringify(toggleMenuItem.title)} ` +
+        `command=${JSON.stringify(pillCommand.title)}`,
+    );
   }
 
   // The RPC contract the window talks to must still be defined with the family
@@ -7848,14 +8056,102 @@ console.log("\n(h) Desktop GUI runtime smoke...");
   if (opens.length !== 1 || opens[0].key !== "window-smoke:context" || opens[0].opts?.tab !== "select") {
     fail(`panel open() called layout.open wrongly: ${JSON.stringify(opens)}`);
   }
+  // --- the pill toggle (issue #1 / 2.1.2) ----------------------------------
+  // One action, two entries. Flipping must change what show() renders
+  // IMMEDIATELY (the host tracks the store reactively in the window) and
+  // start/stop the poll with it - a hidden pill polls for nobody.
+  pillCommand.run();
+  if (pillEntry.show({ session: { id: "ses_smoke" } }) !== undefined) {
+    fail("after /pill the pill must vanish at once (show() consults the store)");
+  }
+  if (cleared.length !== 1 || cleared[0] !== timers[0] || timers.length !== 1) {
+    fail(
+      `hiding the pill must stop exactly the poll timer (cleared=${cleared.length}, timers=${timers.length})`,
+    );
+  }
+  if (toggleMenuItem.description !== "Hidden") {
+    fail(`the + menu item must reflect the hidden state, got ${JSON.stringify(toggleMenuItem.description)}`);
+  }
+
+  toggleMenuItem.run();
+  if (timers.length !== 2) {
+    fail(`showing the pill again must restart the poll, got ${timers.length} timer(s)`);
+  }
+  if (toggleMenuItem.description !== "Shown") {
+    fail(`the + menu item must reflect the visible state, got ${JSON.stringify(toggleMenuItem.description)}`);
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  if (pillEntry.show({ session: { id: "ses_smoke" } })?.label !== "80% ctx") {
+    fail("after toggling the pill back on, it must render its label again");
+  }
+
   // onCleanup must stop the poll (the host disposes the window).
   cleanups.forEach((fn) => fn());
-  if (cleared.length !== 1 || cleared[0] !== timers[0]) {
+  if (cleared.length !== 2 || cleared[1] !== timers[1]) {
     fail("onCleanup did not clear the pill poll timer");
   }
 
+  // --- restart persistence: the store OUTLIVES setup() ---------------------
+  // A third flip (via /pill again) leaves the store hidden. A real restart
+  // keeps a declared global store in the host's Storage; the stub mirrors
+  // that by outliving the second setup() call below.
+  pillCommand.run();
+  if (pillEntry.show({ session: { id: "ses_smoke" } }) !== undefined) {
+    fail("after the third flip the pill must be hidden again");
+  }
+
+  const addsRestart = [];
+  const opensRestart = [];
+  const timersBeforeRestart = timers.length;
+  const ctxRestart = {
+    id: "window-smoke-restart",
+    stores: { pill: pillStore },
+    add: (kind, factory) =>
+      addsRestart.push({
+        kind,
+        factory,
+        // Same eager first run as the primary window's add stub above.
+        item: typeof factory === "function" ? factory() : factory,
+      }),
+    layout: { open: (key, ref, opts) => opensRestart.push({ key, ref, opts }) },
+    sessions: { current: () => ({ id: "ses_smoke" }) },
+    client: { rpc: () => ({ family: async () => ({ rows: fakeRows }) }) },
+  };
+  try {
+    plugin.setup(ctxRestart);
+  } catch (err) {
+    fail(`setup() (restart) threw: ${err && err.message ? err.message : err}`);
+  }
+  const kindsRestart = addsRestart.map((a) => a.kind && a.kind.kind);
+  if (kindsRestart.join(",") !== "Panel,MenuItem,MenuItem,Command,Command,ComposerPill") {
+    fail(`a restarted window must still register everything: [${kindsRestart.join(", ")}]`);
+  }
+  if (timers.length !== timersBeforeRestart) {
+    fail(
+      `a restart with the pill hidden must not start a poll timer (had ${timersBeforeRestart}, now ${timers.length})`,
+    );
+  }
+  const restartPill = addsRestart.find((a) => a.kind?.kind === "ComposerPill").factory();
+  if (restartPill.show({ session: { id: "ses_smoke" } }) !== undefined) {
+    fail("after a restart with the pill hidden, show() must render nothing");
+  }
+  // Everything except the capsule still works in the restarted window: the
+  // + menu still opens the panel tab under the new window id.
+  addsRestart
+    .filter((a) => a.kind?.kind === "MenuItem")
+    .map((a) => a.factory())
+    .find((m) => m.id === "context")
+    .run();
+  if (opensRestart.length !== 1 || opensRestart[0].key !== "window-smoke-restart:context") {
+    fail(`the restarted window must still open the panel via the + menu: ${JSON.stringify(opensRestart)}`);
+  }
+
   restoreGlobals();
-  pass("bundle loads, setup() registers panel/menu/command/pill, pill renders (80% ctx, warning)");
+  pass(
+    "bundle loads, setup() registers panel/menu items/commands/pill (factories run eagerly by the add stub, so a bare later-const reference fails here), pill renders (80% ctx, warning); " +
+      "/pill and the + menu item flip the persisted store (show() and the poll follow instantly, both ways); " +
+      "a second setup() with the store still hidden registers everything, renders nothing, starts no timer",
+  );
 }
 
 

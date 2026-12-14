@@ -47,11 +47,16 @@ jobs:
       # built dist/ bundle), the JSX-free TUI + import-allowlist check via the
       # esbuild PROGRAMMATIC API, the resolve
       # chain (host-bridged + peer packages + the local lib import), the
-      # unit harness T1-T101, T57l (214 checks), the corporate-identifier scan and the
+      # unit harness T1-T105, T57l (218 checks), the corporate-identifier scan and the
       # non-English (non-ASCII letter) scan, the Desktop GUI bundle check
       # (one CJS file, app-provided modules kept external, newer than its
       # sources), and a runtime smoke of that bundle (stubbed host modules ->
-      # setup() registers the panel, menu item, command and composer pill).
+      # setup() registers the panel, menu items, commands and composer pill,
+      # with every factory run eagerly by the add stub so a bare
+      # later-const reference fails the gate; the /pill command and the +
+      # menu item flip the persisted store - the pill and its poll follow
+      # instantly - and a second setup with the store still hidden registers
+      # everything, renders nothing and starts no poll timer).
       # Single source of truth, identical on Windows and Linux: the API
       # spawns the native esbuild binary with correct executable semantics
       # instead of `node <cli-bin>`, which breaks on Linux (ELF vs JS).

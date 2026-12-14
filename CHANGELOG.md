@@ -4,6 +4,18 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.1.2 - 2026-12-14
+
+- **The Desktop usage pill can be toggled (issue #1).** A + menu item
+  ("Usage pill") and a `/pill` slash command ("Toggle usage pill") run one
+  shared toggle action: the pill above the composer appears or disappears
+  instantly, and a hidden pill also stops its 5 s background poll. The choice
+  persists across Desktop restarts (a persisted global store; the pill is
+  visible by default). Desktop-only — the TUI composer capsule keeps
+  rendering; the side panel / `/cx`, `/context-diff` and the logs are
+  untouched. Moving the pill is not supported — the position is fixed by the
+  host composer slot.
+
 ## 2.1.1 - 2026-12-14
 
 - **One run-end summary per run (Round 15).** `session.idle` and
