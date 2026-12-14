@@ -35,8 +35,9 @@
  *   - the NICHE of the V2 path is the per-category context breakdown in
  *       %TEMP%\context-breakdown.log   (os.tmpdir()/context-breakdown.log)
  *     - live snapshot (rewritten, atomic temp+rename) and
- *     - final summaries on session.idle (in-memory bounded list, persisted by
- *       rewriting the file);
+ *     - final summaries on run end (session.idle or
+ *       session.execution.succeeded, first wins; in-memory bounded list,
+ *       persisted by rewriting the file);
  *     categories: user / assistant / reasoning / tool(args only) / system
  *       prompt / tool schemas / other(= input - sum of estimates) + subagents.
  *
@@ -52,8 +53,12 @@
  *           even gives tool schemas explicitly (V1 had to call client.tool.list)
  *           — so the "tool schemas" category is more accurate here than in V1.
  *     - ctx.event.subscribe() -> session.created (data.parentID for [sub]
- *         tracking + data.model), session.idle / session.deleted /
- *         session.compacted (data.sessionID), session.step.ended
+ *         tracking + data.model), session.idle /
+ *         session.execution.succeeded (data.sessionID; both finalize the
+ *         run - the persist is deduped per run, first signal wins) /
+ *         session.deleted / session.compacted (data.sessionID),
+ *         session.execution.started (re-arms the run-end persist mark),
+ *         session.step.ended
  *         (data.tokens {input,output,reasoning,cache:{read,write}}, data.cost,
  *         data.finish), session.step.failed / session.execution.failed /
  *         session.execution.interrupted (notes).

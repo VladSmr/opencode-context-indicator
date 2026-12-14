@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T88b, T57l, T80a-b, T85b (201 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T101, T57l, T80a-b, T85b (214 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -4889,7 +4889,9 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
 
 // ---------------------------------------------------------------------------
 // T39 - the TUI composer capsule (`prompt.footer.status`): thresholds and the
-// null cases, shared with the Desktop pill (65% amber / 85% red).
+// null cases, shared with the Desktop pill. B22 (2.1.1): the tones are anchored
+// to the COMPACTION TRIGGER - the share of the usable window still LEFT
+// (<= 25% warning, <= 10% danger, boundary inclusive), not the raw occupancy.
 // ---------------------------------------------------------------------------
 {
   const dataMod = await import(
@@ -4903,24 +4905,34 @@ check("T32 client-context fallback never shadows hook-measured categories", () =
     assert(dataMod.composerStatus({ ctx: 1000, usable: null }) === null, "null usable must be null");
   });
 
-  check("T39 composerStatus: label and thresholds", () => {
+  check("T39 composerStatus: label and compaction-left thresholds (B22)", () => {
     const calm = dataMod.composerStatus({ ctx: 90000, usable: 200000 });
     assert(calm.label === "45% ctx", `label must be 45% ctx, got ${calm?.label}`);
-    assert(calm.tone === undefined, `45% must stay neutral, got ${calm?.tone}`);
-    const warn = dataMod.composerStatus({ ctx: 130000, usable: 200000 });
-    assert(warn.label === "65% ctx" && warn.tone === "warning", `65% must be amber, got ${warn?.label}/${warn?.tone}`);
-    const danger = dataMod.composerStatus({ ctx: 170000, usable: 200000 });
-    assert(danger.label === "85% ctx" && danger.tone === "danger", `85% must be red, got ${danger?.label}/${danger?.tone}`);
+    // 55% of the window left: far from compaction -> neutral.
+    assert(calm.tone === undefined, `55% left must stay neutral, got ${calm?.tone}`);
+    // Boundary inclusive: exactly 25% left (75% used) is the FIRST warning.
+    const warn = dataMod.composerStatus({ ctx: 150000, usable: 200000 });
+    assert(warn.label === "75% ctx" && warn.tone === "warning", `25% left must be amber, got ${warn?.label}/${warn?.tone}`);
+    // Just above the warning boundary (25.5% left) stays neutral.
+    const above = dataMod.composerStatus({ ctx: 149000, usable: 200000 });
+    assert(above.tone === undefined, `25.5% left must stay neutral, got ${above?.tone}`);
+    // Between the boundaries (15% left) is amber, not red.
+    const mid = dataMod.composerStatus({ ctx: 170000, usable: 200000 });
+    assert(mid.label === "85% ctx" && mid.tone === "warning", `15% left must be amber, got ${mid?.label}/${mid?.tone}`);
+    // Boundary inclusive: exactly 10% left (90% used) is the FIRST danger.
+    const danger = dataMod.composerStatus({ ctx: 180000, usable: 200000 });
+    assert(danger.label === "90% ctx" && danger.tone === "danger", `10% left must be red, got ${danger?.label}/${danger?.tone}`);
+    // Past the usable window: 0 (clamped) left -> danger, label stays honest.
     const over = dataMod.composerStatus({ ctx: 240000, usable: 200000 });
     assert(over.percent === 120 && over.tone === "danger", `120% must stay honest and red, got ${over?.percent}/${over?.tone}`);
   });
 
   check("T39 composerStatus: rounding matches the displayed percent", () => {
-    const edge = dataMod.composerStatus({ ctx: 169200, usable: 200000 }); // 84.6%
+    const edge = dataMod.composerStatus({ ctx: 169200, usable: 200000 }); // 84.6% used
     assert(edge.percent === 85, `84.6% must round to 85, got ${edge?.percent}`);
-    // The tone compares the RAW share (like the Desktop pill), so 84.6% rounds
-    // up in the label while still showing the warning colour.
-    assert(edge.tone === "warning", `84.6% must stay warning, got ${edge?.tone}`);
+    // The tone compares the RAW left share (like the Desktop pill): 15.4% left
+    // is warning even though the used share in the label rounds to 85%.
+    assert(edge.tone === "warning", `15.4% left must stay warning, got ${edge?.tone}`);
   });
 }
 
@@ -6523,8 +6535,8 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
       .filter(([, value]) => value instanceof Map)
       .map(([name]) => name);
     assert(
-      exportedMaps.length === 23,
-      `capped map count ${exportedMaps.length}, expected 23: ${exportedMaps.join(",")}`,
+      exportedMaps.length === 24,
+      `capped map count ${exportedMaps.length}, expected 24: ${exportedMaps.join(",")}`,
     );
     const plain = exportedMaps.filter((name) => !(cacheMod[name] instanceof cacheMod.RecencyMap));
     assert(plain.length === 0, `not recency-ordered: ${plain.join(",")}`);
@@ -6767,8 +6779,482 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
   });
 }
 
+// ---------------------------------------------------------------------------
+// T89-T100 (2.1.1) - Round 15 run-end dedup (session.idle and
+// session.execution.succeeded share ONE persist per run), B10 background-child
+// sweep protection, B20 compaction-left math + the extended /cx compact line,
+// and the B22 compaction-anchored threshold constants.
+// Async bodies: check() invokes fn() synchronously and does NOT await, and
+// these tests drive handleV2Event + read the shared harness state file, so
+// they run strictly sequentially under one top-level await via b9Check()
+// (same quiescence rule as the B9 section).
+// ---------------------------------------------------------------------------
+{
+  const cacheModRE = await import(
+    pathToFileURL(join(repoRoot, "lib", "cache.js")).href
+  );
+  const formatModRE = await import(
+    pathToFileURL(join(repoRoot, "lib", "format.js")).href
+  );
+  const tuiDataRE = await import(
+    pathToFileURL(join(repoRoot, "lib", "tui-data.js")).href
+  );
+
+  // FINAL notes are appended to the harness log; count per session so the
+  // assertions are immune to notes other tests logged for other sessions.
+  const countFinal = (sid) => {
+    try {
+      return (
+        readFileSync(process.env.OPENCODE_CONTEXT_INDICATOR_LOG_FILE, "utf8")
+          .split(`FINAL session=${sid}`).length - 1
+      );
+    } catch {
+      return 0; // log may not exist yet - absence means zero notes
+    }
+  };
+  // Seed the per-session counters a run-end persist reads (the shape the
+  // step.ended handler fills). The cache trio / lifetime figures are seeded
+  // only where a check asserts on them.
+  const seedCounters = (sid, ctx, input, reasoning) => {
+    cacheModRE.lastKnownCtxCache.set(sid, ctx);
+    cacheModRE.lastKnownInputCache.set(sid, input);
+    cacheModRE.lastKnownReasoningCache.set(sid, reasoning);
+  };
+  const clearCounters = (sid) => {
+    for (const m of [
+      cacheModRE.lastKnownCtxCache,
+      cacheModRE.lastKnownInputCache,
+      cacheModRE.lastKnownReasoningCache,
+      cacheModRE.lastKnownCacheReadCache,
+      cacheModRE.lastKnownCacheWriteCache,
+      cacheModRE.lastKnownCacheInputCache,
+      cacheModRE.runEndHandledCache,
+    ]) {
+      m.delete(sid);
+    }
+  };
+
+  // T89 - succeeded FIRST, trailing idle: one final write + note.
+  await b9Check("T89 run-end dedup: succeeded then idle -> one FINAL note, one state write", async () => {
+    const sid = "ses_RE1";
+    clearCounters(sid);
+    seedCounters(sid, 5200, 5000, 40);
+    const before = countFinal(sid);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re1a",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 1, `succeeded must log exactly one FINAL note, got ${countFinal(sid) - before}`);
+    const entry1 = read()[sid];
+    assert(entry1 && entry1.ctx === 5200, `succeeded must persist the state entry, got ${entry1 && entry1.ctx}`);
+    const stamp1 = entry1.updatedAt;
+    wait(15); // a real second write would move updatedAt past stamp1
+    await mod.handleV2Event(mockCtx, {
+      type: "session.idle",
+      id: "evt_re1b",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 1, "the trailing idle inside the window must not log a second FINAL note");
+    const entry2 = read()[sid];
+    assert(entry2.updatedAt === stamp1, "the deduped idle must not rewrite the state entry");
+    clearCounters(sid);
+  });
+
+  // T90 - idle FIRST, trailing succeeded: same single-persist guarantee.
+  await b9Check("T90 run-end dedup: idle then succeeded -> one FINAL note, one state write", async () => {
+    const sid = "ses_RE2";
+    clearCounters(sid);
+    seedCounters(sid, 6100, 6000, 50);
+    const before = countFinal(sid);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.idle",
+      id: "evt_re2a",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 1, "idle must log exactly one FINAL note");
+    const stamp1 = read()[sid].updatedAt;
+    wait(15);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re2b",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 1, "the trailing succeeded inside the window must not log a second FINAL note");
+    assert(read()[sid].updatedAt === stamp1, "the deduped succeeded must not rewrite the state entry");
+    clearCounters(sid);
+  });
+
+  // T91 - a step.ended between two run-ends starts a NEW run: the mark is
+  // cleared and the second run-end persists (and logs) again.
+  await b9Check("T91 run-end dedup: a step.ended between two run-ends re-arms the persist", async () => {
+    const sid = "ses_RE3";
+    clearCounters(sid);
+    seedCounters(sid, 7000, 6800, 60);
+    const before = countFinal(sid);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re3a",
+      data: { sessionID: sid },
+    });
+    assert(cacheModRE.runEndHandledCache.has(sid), "the first run-end must set the mark");
+    await mod.handleV2Event(mockCtx, {
+      type: "session.step.ended",
+      data: { sessionID: sid, tokens: { input: 100, output: 5, reasoning: 1 } },
+    });
+    assert(!cacheModRE.runEndHandledCache.has(sid), "a new step must clear the run-end mark");
+    await mod.handleV2Event(mockCtx, {
+      type: "session.idle",
+      id: "evt_re3b",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 2, "the re-armed run-end must log its own FINAL note");
+    assert(cacheModRE.runEndHandledCache.has(sid), "the second run-end sets the mark again");
+    clearCounters(sid);
+  });
+
+  // T92 - execution.started re-arms too: covers a run whose step fails without
+  // a step.ended (the started branch is the only other run-start signal).
+  await b9Check("T92 run-end dedup: an execution.started between two run-ends re-arms too", async () => {
+    const sid = "ses_RE4";
+    clearCounters(sid);
+    seedCounters(sid, 7100, 6900, 60);
+    const before = countFinal(sid);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re4a",
+      data: { sessionID: sid },
+    });
+    assert(cacheModRE.runEndHandledCache.has(sid), "mark set by the first run-end");
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.started",
+      id: "evt_re4b",
+      data: { sessionID: sid },
+    });
+    assert(!cacheModRE.runEndHandledCache.has(sid), "a new run start must clear the mark");
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re4c",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 2, "the re-armed run-end must persist again (own FINAL note)");
+    clearCounters(sid);
+  });
+
+  // T93 - a mark older than RUN_END_DEDUP_MS no longer suppresses: the next
+  // run-end persists again. The 60 s are simulated by aging the mark.
+  await b9Check("T93 run-end dedup: a mark older than the window re-persists", async () => {
+    const sid = "ses_RE5";
+    clearCounters(sid);
+    seedCounters(sid, 7200, 7000, 60);
+    const before = countFinal(sid);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re5a",
+      data: { sessionID: sid },
+    });
+    const stamp1 = read()[sid].updatedAt;
+    // Simulate >60s: age the mark past the window instead of sleeping.
+    cacheModRE.runEndHandledCache.set(
+      sid,
+      Date.now() - cacheModRE.RUN_END_DEDUP_MS - 1,
+    );
+    wait(15);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.idle",
+      id: "evt_re5b",
+      data: { sessionID: sid },
+    });
+    assert(countFinal(sid) === before + 2, "an expired mark must re-persist (second FINAL note)");
+    assert(read()[sid].updatedAt !== stamp1, "the re-armed idle must rewrite the state entry");
+    clearCounters(sid);
+  });
+
+  // T94 - a succeeded run-end writes the SAME state shape as idle: the cache
+  // trio is carried through and lifetime fields ride along when provided.
+  await b9Check("T94 execution.succeeded writes the idle state shape (cache trio + lifetime)", async () => {
+    const sid = "ses_RE6";
+    clearCounters(sid);
+    seedCounters(sid, 5200, 5000, 40);
+    cacheModRE.lastKnownCacheReadCache.set(sid, 120);
+    cacheModRE.lastKnownCacheWriteCache.set(sid, 30);
+    cacheModRE.lastKnownCacheInputCache.set(sid, 5000);
+    // Lifetime figures arrive via the host's session.usage.updated event (the
+    // only writer of the in-memory lifetime slot); tokenCountOf reads the
+    // wire shape { total } (or the input/output/reasoning sum).
+    await mod.handleV2Event(mockCtx, {
+      type: "session.usage.updated",
+      id: "evt_re6u",
+      data: { sessionID: sid, tokens: { total: 7000 }, cost: 0.02 },
+    });
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re6a",
+      data: { sessionID: sid },
+    });
+    const e = read()[sid];
+    assert(e.ctx === 5200 && e.input === 5000, `token counters persisted, got ${e.ctx}/${e.input}`);
+    assert(e.cacheRead === 120 && e.cacheWrite === 30, `cache pair persisted, got ${e.cacheRead}/${e.cacheWrite}`);
+    assert(e.cacheInput === 5000, `cacheInput pairing stamp persisted, got ${e.cacheInput}`);
+    assert(e.lifetimeTokens === 7000, `lifetime tokens survived the run-end write, got ${e.lifetimeTokens}`);
+    assert(Math.abs(e.lifetimeCost - 0.02) < 1e-9, `lifetime cost survived, got ${e.lifetimeCost}`);
+    clearCounters(sid);
+  });
+
+  // --- B10: the root idle sweep must spare background children --------------
+
+  // Seed a root + children (attribution + roll-up totals) the way the created /
+  // step events would, without touching the shared state file.
+  const seedFamily = (root, kids) => {
+    cacheModRE.sessionParentCache.set(root, null);
+    for (const k of kids) {
+      cacheModRE.sessionParentCache.set(k.id, k.parent || root);
+      cacheModRE.sessionTotals.set(k.id, {
+        input: 100,
+        output: 1,
+        reasoning: 0,
+        ctx: 101,
+        modelID: "model-alpha",
+        providerID: "test-provider",
+        at: Date.now(),
+      });
+    }
+  };
+  const dropFamily = (ids) => {
+    for (const id of ids) {
+      cacheModRE.sessionParentCache.delete(id);
+      cacheModRE.sessionTotals.delete(id);
+    }
+  };
+
+  // T95 - the idle payload names the still-running background children: they
+  // keep their caches AND their whole subtree; a finished child is still swept.
+  await b9Check("T95 B10: root idle spares background children and their subtree", async () => {
+    const ids = ["ses_B10_ROOT", "ses_B10_BG", "ses_B10_BG2", "ses_B10_DONE", "ses_B10_GK", "ses_B10_GK2"];
+    dropFamily(ids);
+    seedFamily("ses_B10_ROOT", [
+      { id: "ses_B10_BG" }, // still running, named via childSessionID
+      { id: "ses_B10_BG2" }, // still running, named via sessionID
+      { id: "ses_B10_DONE" }, // finished, not named
+      { id: "ses_B10_GK", parent: "ses_B10_BG" }, // finished sub-child of BG
+      { id: "ses_B10_GK2", parent: "ses_B10_DONE" },
+    ]);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.idle",
+      id: "evt_b10a",
+      data: {
+        sessionID: "ses_B10_ROOT",
+        background: [
+          { kind: "subagent", childSessionID: "ses_B10_BG" },
+          { sessionID: "ses_B10_BG2" },
+          "garbage",
+          42,
+          null,
+        ],
+      },
+    });
+    assert(
+      cacheModRE.sessionParentCache.get("ses_B10_BG") === "ses_B10_ROOT" &&
+        cacheModRE.sessionTotals.has("ses_B10_BG"),
+      "a background child must keep its attribution and totals",
+    );
+    assert(
+      cacheModRE.sessionParentCache.get("ses_B10_BG2") === "ses_B10_ROOT" &&
+        cacheModRE.sessionTotals.has("ses_B10_BG2"),
+      "a child named via sessionID must be spared too",
+    );
+    assert(
+      cacheModRE.sessionParentCache.has("ses_B10_GK") &&
+        cacheModRE.sessionTotals.has("ses_B10_GK"),
+      "the background child's own finished sub-children must survive the sweep",
+    );
+    assert(
+      !cacheModRE.sessionParentCache.has("ses_B10_DONE") &&
+        !cacheModRE.sessionTotals.has("ses_B10_DONE"),
+      "a finished child is still swept",
+    );
+    assert(
+      !cacheModRE.sessionParentCache.has("ses_B10_GK2") &&
+        !cacheModRE.sessionTotals.has("ses_B10_GK2"),
+      "the finished child's subtree is swept with it",
+    );
+    assert(!cacheModRE.sessionParentCache.has("ses_B10_ROOT"), "the root itself is wiped");
+    dropFamily(ids);
+  });
+
+  // T96 - empty / absent / non-array background (and entries that name
+  // nothing) fall back to the FULL sweep.
+  await b9Check("T96 B10: empty/absent/malformed background -> full sweep", async () => {
+    for (const [tag, background] of [
+      ["absent", undefined],
+      ["empty", []],
+      ["non-array", "nope"],
+      ["nameless entries", [null, 5, "x", {}]],
+    ]) {
+      const root = `ses_B10_${tag.replace(/[^a-zA-Z0-9]/g, "_")}`;
+      const kid = `${root}_KID`;
+      dropFamily([root, kid]);
+      seedFamily(root, [{ id: kid }]);
+      const data = { sessionID: root };
+      if (background !== undefined) data.background = background;
+      await mod.handleV2Event(mockCtx, { type: "session.idle", id: `evt_b10_${tag}`, data });
+      assert(
+        !cacheModRE.sessionParentCache.has(kid) && !cacheModRE.sessionTotals.has(kid),
+        `background ${tag} must sweep the child`,
+      );
+      dropFamily([root, kid]);
+    }
+  });
+
+  // T97 - session.deleted keeps the FULL sweep even when the payload names
+  // background children: deletion kills the subtree.
+  await b9Check("T97 B10: session.deleted sweeps everything, background or not", async () => {
+    const ids = ["ses_B10_DEL", "ses_B10_DELBG", "ses_B10_DELGK"];
+    dropFamily(ids);
+    seedFamily("ses_B10_DEL", [
+      { id: "ses_B10_DELBG" },
+      { id: "ses_B10_DELGK", parent: "ses_B10_DELBG" },
+    ]);
+    await mod.handleV2Event(mockCtx, {
+      type: "session.deleted",
+      id: "evt_b10d",
+      data: {
+        sessionID: "ses_B10_DEL",
+        background: [{ kind: "subagent", childSessionID: "ses_B10_DELBG" }],
+      },
+    });
+    assert(
+      !cacheModRE.sessionParentCache.has("ses_B10_DELBG") &&
+        !cacheModRE.sessionTotals.has("ses_B10_DELBG") &&
+        !cacheModRE.sessionParentCache.has("ses_B10_DELGK"),
+      "deletion must sweep the named child and its subtree",
+    );
+    dropFamily(ids);
+  });
+
+  // T101 - Round 15 x B10: the idle sweep lives OUTSIDE the dedup gate. When
+  // execution.succeeded arrives FIRST and marks the run, the trailing idle
+  // skips the persist - but it must STILL sweep: a root going idle retires its
+  // child caches no matter which signal won the persist.
+  await b9Check("T101 run-end dedup does not gate the idle sweep (succeeded first)", async () => {
+    const ids = ["ses_RE_SW", "ses_RE_SW_KID"];
+    dropFamily(ids);
+    clearCounters("ses_RE_SW");
+    seedCounters("ses_RE_SW", 8100, 8000, 30);
+    seedFamily("ses_RE_SW", [{ id: "ses_RE_SW_KID" }]);
+    const before = countFinal("ses_RE_SW");
+    await mod.handleV2Event(mockCtx, {
+      type: "session.execution.succeeded",
+      id: "evt_re_swa",
+      data: { sessionID: "ses_RE_SW" },
+    });
+    assert(cacheModRE.runEndHandledCache.has("ses_RE_SW"), "the succeeded run-end must set the mark");
+    assert(
+      cacheModRE.sessionParentCache.has("ses_RE_SW_KID"),
+      "the succeeded-only branch persists and must not sweep the child",
+    );
+    await mod.handleV2Event(mockCtx, {
+      type: "session.idle",
+      id: "evt_re_swb",
+      data: { sessionID: "ses_RE_SW" },
+    });
+    assert(countFinal("ses_RE_SW") === before + 1, "the deduped idle must not log a second FINAL note");
+    assert(
+      !cacheModRE.sessionParentCache.has("ses_RE_SW_KID") &&
+        !cacheModRE.sessionTotals.has("ses_RE_SW_KID"),
+      "the deduped idle must STILL sweep the child caches (the sweep is outside the dedup gate)",
+    );
+    assert(!cacheModRE.sessionParentCache.has("ses_RE_SW"), "the root's own tracking is wiped too");
+    clearCounters("ses_RE_SW");
+    dropFamily(ids);
+  });
+
+  // --- B20: distance to the compaction trigger ------------------------------
+
+  check("T98 compactionLeftOf/Label: math, nulls, clamp, rounding (B20)", () => {
+    const { compactionLeftOf, compactionLeftLabel } = formatModRE;
+    // Basic math: left and the whole-percent share of the usable window.
+    const l = compactionLeftOf(154000, 200000);
+    assert(l && l.left === 46000 && l.pct === 23, `expected {46000, 23}, got ${JSON.stringify(l)}`);
+    assert(
+      compactionLeftLabel(154000, 200000) === "~46.0k to compaction (23%)",
+      `unexpected label: ${compactionLeftLabel(154000, 200000)}`,
+    );
+    // Rounding to a whole percent; fmt() renders the compact token figure.
+    assert(compactionLeftOf(0, 300000).pct === 100, "a full window left is 100%");
+    assert(compactionLeftOf(1, 3).pct === 67, "2/3 left must round to 67%");
+    assert(compactionLeftLabel(1, 3) === "~2 to compaction (67%)", `unexpected small label: ${compactionLeftLabel(1, 3)}`);
+    // Clamp at 0: past the usable window there is nothing left, never negative.
+    const over = compactionLeftOf(250000, 200000);
+    assert(over.left === 0 && over.pct === 0, `over-budget must clamp to 0, got ${JSON.stringify(over)}`);
+    assert(compactionLeftLabel(250000, 200000) === "~0 to compaction (0%)", "over-budget label reads 0");
+    // Nulls: no usable window, negative / non-finite ctx, non-finite usable.
+    assert(compactionLeftOf(0, 0) === null, "usable 0 is not a distance");
+    assert(compactionLeftOf(100, null) === null, "null usable is not a distance");
+    assert(compactionLeftOf(100, undefined) === null, "undefined usable is not a distance");
+    assert(compactionLeftOf(-1, 200000) === null, "negative ctx is not a distance");
+    assert(compactionLeftOf(NaN, 200000) === null, "NaN ctx is not a distance");
+    assert(compactionLeftOf(100, Infinity) === null, "infinite usable is not a distance");
+    assert(compactionLeftOf("5", 200000) === null, "a string ctx is not a distance");
+    assert(compactionLeftLabel(0, 0) === null, "the label hides when the math is null");
+  });
+
+  check("T99 /cx compact line: shared helper, short tail, real width budget (B20)", () => {
+    // The panel's row IS this exported helper (lib/tui-panel.ts calls
+    // compactLineOf): the pin exercises the REAL composition - compact-at +
+    // reserve, then the B20 tail in the SHORT "left" form when the distance
+    // is computable (unambiguous in this line's context, and it keeps the
+    // worst case inside the grid; the sidebar / Desktop keep the full
+    // "to compaction" label - pinned by T98).
+    const line = tuiDataRE.compactLineOf({ ctx: 154000, usable: 200000, reserve: 23000 });
+    assert(
+      line === "  compact at 200.0k (23.0k reserve) - ~46.0k left (23%)",
+      `unexpected compact line: ${line}`,
+    );
+    // panelLayout's default grid is 60 columns - the ceiling is the GRID, not
+    // a guess: the worst case is the widest k-range figures (999.9k window +
+    // reserve + a 3-digit pct); M-range figures render shorter.
+    assert(line.length <= 60, `compact line too wide: ${line.length} cols`);
+    const widest = tuiDataRE.compactLineOf({ ctx: 157300, usable: 999900, reserve: 157000 });
+    assert(widest.length <= 60, `widest compact line too wide: ${widest.length} cols`);
+    const full = tuiDataRE.compactLineOf({ ctx: 0, usable: 999900, reserve: 157000 });
+    assert(full.length <= 60, `full-window compact line too wide: ${full.length} cols`);
+    // Without a computable distance (no usable window - the num() coercion
+    // makes it 0) the line keeps its old shape: the tail is omitted, never
+    // a zero placeholder. A missing root renders the same bare line.
+    const plain = tuiDataRE.compactLineOf({ ctx: 50000, usable: null, reserve: 0 });
+    assert(
+      plain === "  compact at 0",
+      `no-distance line must stay bare, got: ${plain}`,
+    );
+    assert(tuiDataRE.compactLineOf(null) === "  compact at 0", "a missing root must render the bare line");
+    assert(plain.length <= 36, `bare line too wide: ${plain.length} cols`);
+    // No drift: the panel renders through the SHARED helper, and the helper
+    // computes the distance via the shared format helper (no second copy).
+    const panelSrc = readFileSync(join(repoRoot, "lib", "tui-panel.ts"), "utf8");
+    assert(
+      panelSrc.includes("compactLineOf("),
+      "the /cx panel must render the compact line via the shared compactLineOf",
+    );
+    const dataSrc = readFileSync(join(repoRoot, "lib", "tui-data.js"), "utf8");
+    assert(
+      dataSrc.includes("compactionLeftOf("),
+      "compactLineOf must compute the distance via the shared compactionLeftOf",
+    );
+  });
+
+  // --- B22: compaction-anchored pill thresholds ------------------------------
+
+  check("T100 B22 constants exported for the Desktop mirror; label/est unchanged", () => {
+    assert(tuiDataRE.COMPACTION_WARN_LEFT_PERCENT === 25, `warn-left must be 25, got ${tuiDataRE.COMPACTION_WARN_LEFT_PERCENT}`);
+    assert(tuiDataRE.COMPACTION_DANGER_LEFT_PERCENT === 10, `danger-left must be 10, got ${tuiDataRE.COMPACTION_DANGER_LEFT_PERCENT}`);
+    const s = tuiDataRE.composerStatus({ ctx: 5000, usable: 100000, est: true });
+    assert(s && s.label === "5% ctx" && s.est === true, `label/est must be unchanged, got ${JSON.stringify(s)}`);
+  });
+}
+
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T88b, T57l, T80a, T80b, T85b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T101, T57l, T80a, T80b, T85b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -7274,8 +7760,10 @@ console.log("\n(h) Desktop GUI runtime smoke...");
   const opens = [];
   const fakeRows = [
     {
+      // 80/100: 20% of the window LEFT -> the warning tone under the B22
+      // compaction-anchored thresholds (<= 25% left is amber).
       sessionID: "ses_smoke", parentID: "", agent: "build", modelID: "model-alpha",
-      providerID: "test-provider", ctx: 70, input: 70, usable: 100, reserve: 30,
+      providerID: "test-provider", ctx: 80, input: 70, usable: 100, reserve: 30,
       user: 1, assistant: 1, reasoning: 0, toolArgs: 0, toolOut: 0,
       system: 1, toolSchemas: 1, other: 66, source: "context-hook",
       updatedAt: "2026-01-01T00:00:00.000Z", stale: false,
@@ -7346,11 +7834,11 @@ console.log("\n(h) Desktop GUI runtime smoke...");
   // refreshPill() was started by setup(): let its promise chain settle.
   await new Promise((resolve) => setImmediate(resolve));
   const pill = pillEntry.show({ session: { id: "ses_smoke" } });
-  if (!pill || pill.label !== "70% ctx") {
-    fail(`pill label for 70/100 not "70% ctx": ${JSON.stringify(pill && pill.label)}`);
+  if (!pill || pill.label !== "80% ctx") {
+    fail(`pill label for 80/100 not "80% ctx": ${JSON.stringify(pill && pill.label)}`);
   }
   if (pill.tone !== "warning") {
-    fail(`70% must be the warning tone, got ${String(pill.tone)}`);
+    fail(`20% left must be the warning tone, got ${String(pill.tone)}`);
   }
   if (pillEntry.show({ session: { id: "ses_other" } }) !== undefined) {
     fail("pill must not describe a session it did not measure");
@@ -7367,7 +7855,7 @@ console.log("\n(h) Desktop GUI runtime smoke...");
   }
 
   restoreGlobals();
-  pass("bundle loads, setup() registers panel/menu/command/pill, pill renders (70% ctx, warning)");
+  pass("bundle loads, setup() registers panel/menu/command/pill, pill renders (80% ctx, warning)");
 }
 
 

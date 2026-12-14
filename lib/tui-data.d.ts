@@ -112,10 +112,27 @@ export interface ComposerStatus {
   label: string
   /** B17: the percentage is a char estimate (context hook), not provider usage. */
   est?: boolean
+  /**
+   * B22: anchored to the compaction trigger - the share of the usable window
+   * still LEFT is <= 25% (warning) or <= 10% (danger), boundary inclusive.
+   */
   tone?: "warning" | "danger"
 }
-export declare const COMPOSER_WARN_PERCENT: number
-export declare const COMPOSER_DANGER_PERCENT: number
+
+/**
+ * B20: the ONE composition of the /cx compact-at row, shared by
+ * lib/tui-panel.ts and pinned by the unit harness (T99). Pure; `root` is the
+ * root entry's `{ ctx, usable, reserve }`-ish shape (fields optional, root may
+ * be null). Tail `- ~46.0k left (23%)` is omitted when the distance is not
+ * computable. Worst case fits panelLayout's 60-column default grid.
+ */
+export declare function compactLineOf(root: {
+  ctx?: number | null
+  usable?: number | null
+  reserve?: number | null
+} | null | undefined): string
+export declare const COMPACTION_WARN_LEFT_PERCENT: number
+export declare const COMPACTION_DANGER_LEFT_PERCENT: number
 export declare function composerStatus(
   entry: StateEntry | null | undefined,
 ): ComposerStatus | null

@@ -49,7 +49,10 @@ reserve kept for its output, so a fully-measured session still reads below
   arc for its name and share. A plain gray ring with "no data yet" means the
   session has not been measured yet.
 - **TUI** - `/cx` opens the panel in the terminal; the sidebar and the
-  composer capsule show the live total while you type. A session that has not
+  composer capsule show the live total while you type, and the sidebar plus
+  the panel's compact line add a `~46.0k to compaction (23%)` marker (how much
+  of the window is still left; the capsule turns amber/red near that trigger).
+  A session that has not
   been measured yet (or aged out of the bounded state file) still shows a
   live estimate in `/cx`, not just "no data yet".
 - **`/context-diff`** - the delta vs the previous measurement: what grew or

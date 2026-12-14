@@ -38,8 +38,14 @@ const TITLE = "Context"
 // every session, while the panel is only mounted when its tab is open. The two
 // loops are independent on purpose (see POLL_MS in ./panel).
 const PILL_POLL_MS = 5000
-const PILL_WARN_PERCENT = 65
-const PILL_DANGER_PERCENT = 85
+// B22: the pill tones are anchored to the COMPACTION TRIGGER like the TUI
+// capsule (lib/tui-data.js COMPACTION_*_LEFT_PERCENT = 25/10): they mean
+// "approaching compaction" - warning when <= 25% of the usable window is LEFT,
+// danger at <= 10% (boundary inclusive). The GUI bundle cannot import
+// lib/tui-data.js (it is a node module), so the two numbers are MIRRORED here
+// on purpose; a divergence would read as a bug.
+const PILL_WARN_LEFT_PERCENT = 25
+const PILL_DANGER_LEFT_PERCENT = 10
 
 // Cached identity: the host re-renders a tab's label when the object changes.
 const TAB: PanelTab = { id: PANEL_ID, title: TITLE }
@@ -122,13 +128,17 @@ export default Plugin.define({
           return
         }
         const share = (root.ctx / root.usable) * 100
+        // B22: the tone reads the distance to the compaction trigger (the
+        // share of the usable window still LEFT); the label keeps the used
+        // percentage. Mirrors composerStatus() in lib/tui-data.js.
+        const leftPct = ((root.usable - root.ctx) / root.usable) * 100
         setPill({
           sessionID: session.id,
           label: `${share.toFixed(0)}% ctx${root.est ? " (est)" : ""}`,
           tone:
-            share >= PILL_DANGER_PERCENT
+            leftPct <= PILL_DANGER_LEFT_PERCENT
               ? "danger"
-              : share >= PILL_WARN_PERCENT
+              : leftPct <= PILL_WARN_LEFT_PERCENT
                 ? "warning"
                 : undefined,
         })

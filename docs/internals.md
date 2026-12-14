@@ -220,6 +220,54 @@ pre-compaction numbers with the stale marker instead of guessing the post-summar
 size, and a background summary that is never used still costs tokens in the
 host's own accounting.
 
+## Distance to compaction and the tone thresholds (B20/B22, 2.1.1)
+
+The pure helpers live in `lib/format.js`: `compactionLeftOf(ctx, usable)` returns
+`{ left, pct }` — the tokens and the whole-percent share of the usable window
+still LEFT before the compaction trigger — or `null` when the distance is not
+computable (no usable window, negative or non-finite input); `left` clamps at 0
+past the trigger. `compactionLeftLabel()` renders it as
+`~46.0k to compaction (23%)`. Three surfaces print it: the `/cx` compact line
+(`compact at 104.0k (20.0k reserve) - ~58.8k left (57%)` - the line's own
+context makes the short "left" form unambiguous, and it keeps the row inside
+panelLayout's 60-column grid), a muted
+sidebar line between the categories and the `updated` line, and a Desktop
+meta row after the `before compaction` block (the sidebar and the Desktop
+render the full `to compaction` label). Every surface hides the row
+entirely when the distance is not computable — no zero placeholder.
+
+The composer capsule and the Desktop pill are anchored to the same trigger
+instead of raw occupancy: the tone reads the LEFT share, warning at
+`<= 25%` and danger at `<= 10%` (boundary inclusive; constants
+`COMPACTION_WARN_LEFT_PERCENT` / `COMPACTION_DANGER_LEFT_PERCENT` in
+`lib/tui-data.js`). The Desktop bundle cannot import that node module, so
+`gui/index.tsx` mirrors the two numbers (`PILL_WARN_LEFT_PERCENT` /
+`PILL_DANGER_LEFT_PERCENT`); the displayed percentage and the `(est)` marker
+keep the used share, only the tone moved.
+
+## Run-end persistence and the idle sweep (Round 15 / B10, 2.1.1)
+
+Two host events finalize a run: `session.execution.succeeded` and
+`session.idle`. Both used to persist the final state.json entry (cache trio,
+lifetime fields, the FINAL summary note), so a run that emitted both wrote
+twice. Since 2.1.1 the first run-end persists and marks the session in the
+`runEndHandledCache` (`lib/cache.js`); a twin run-end within
+`RUN_END_DEDUP_MS` (60 s) persists nothing and logs nothing. The mark clears on
+`session.step.ended` and on `session.execution.started` (a new run re-arms the
+persist) and expires with the window, so an idle mark older than 60 s still
+persists. The mark gates only the write — the idle cache sweep below it runs on
+EVERY `session.idle` regardless of the dedup gate.
+
+The idle sweep itself (clearing the per-session `lastKnown*` /
+attribution / totals caches for the session and its descendants) is
+background-aware since 2.1.1 (B10): the idle payload may name the subagents
+STILL RUNNING in the background, and `clearChildSubagentTracking(rootID,
+skipSet)` spares those children and their whole subtree — killing a parent's
+caches must not sever a background child's attribution and roll-up totals.
+An absent or empty payload keeps the full sweep, and `session.deleted` keeps
+the full sweep even when it names background children (deletion kills the
+subtree).
+
 ## Why npm installs stay live
 
 OpenCode skips its Solid/JSX transform for any file inside a `node_modules`

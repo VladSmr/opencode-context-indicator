@@ -4,6 +4,39 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.1.1 - 2026-12-14
+
+- **One run-end summary per run (Round 15).** `session.idle` and
+  `session.execution.succeeded` both finalize a run's state.json entry and log
+  its FINAL note, so a run that emits both events wrote the entry twice. The
+  first run-end now persists and a 60-second dedup mark suppresses the twin
+  event; a new `session.step.ended` or `session.execution.started` clears the
+  mark, and a mark older than the window no longer suppresses. The idle cache
+  sweep is not deduplicated — it still runs on every idle.
+
+- **Background children survive the root idle sweep (B10).** The idle payload
+  names the subagents still running in the background; the sweep now spares
+  those children and their whole subtree (parent attribution + roll-up totals)
+  instead of wiping every descendant of the idle root. An absent or empty
+  payload keeps the full sweep, and `session.deleted` still sweeps everything.
+
+- **Distance to compaction (B20).** The `/cx` compact line, the sidebar and the
+  Desktop panel now also show how far the session is from the compaction
+  trigger — the share of the usable window still left: the `/cx` line appends
+  `- ~46.0k left (23%)`, the sidebar and the Desktop meta row print the full
+  `~46.0k to compaction (23%)`. Hidden when the usable window is unknown.
+
+- **Pill tones anchored to the compaction trigger (B22).** The composer
+  capsule and the Desktop pill used to turn amber at 65% of the usable window
+  used and red at 85%. They now mean "approaching compaction": amber when 25%
+  or less of the window is LEFT, red at 10% or less (boundary inclusive). The
+  displayed percentage and the `(est)` marker are unchanged; only the tone
+  thresholds moved.
+
+- **Host alignment: `@opencode/plugin` devDependency 2.5.0 -> 2.5.1** (types
+  only, no runtime dependency; npm published 2.5.1 after the 2.1.0 alignment
+  note). `drift-watch --strict` is clean against host 2.5.1.
+
 ## 2.1.0 - 2026-12-10
 
 Ships the 2.0.9 work below (B17 estimate, Round 9 model guard, host

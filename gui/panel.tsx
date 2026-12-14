@@ -16,7 +16,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
-import { fmt, splitFamily, familyTail, sumCtx, sumLifetime, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals } from "../lib/format.js"
+import { fmt, splitFamily, familyTail, sumCtx, sumLifetime, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals, compactionLeftLabel } from "../lib/format.js"
 import { nameColorCss } from "../lib/name-color.js"
 import { categoryColorCss } from "../lib/category-color.js"
 import type { DonutItem } from "../lib/donut.js"
@@ -1186,6 +1186,18 @@ export function ContextPanel(props: { session: MountedSession }) {
                     {row().preDenom > 0
                       ? ` (${Math.round((row().preCtx / row().preDenom) * 100)}%)`
                       : ""}
+                  </span>
+                </Show>
+                {/* B20: distance to the compaction trigger in the session's own
+                    units, hidden entirely when it is not computable (no usable
+                    window measured yet) - no zero placeholder. */}
+                <Show
+                  when={
+                    compactionLeftLabel(row().ctx ?? 0, row().usable ?? 0) != null
+                  }
+                >
+                  <span title="Distance to the compaction trigger: the usable window (limit minus the output reserve) minus the current context, with the share of the window still left.">
+                    {compactionLeftLabel(row().ctx ?? 0, row().usable ?? 0)}
                   </span>
                 </Show>
                 <Show when={(row().lifetime ?? 0) > 0}>

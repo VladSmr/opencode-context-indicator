@@ -12,6 +12,7 @@ import { usePlugin } from "@opencode/plugin/tui"
 import { Show } from "solid-js"
 import type { StateEntry } from "./tui-data.js"
 import { fmt, num, updatedAt } from "./tui-data.js"
+import { compactionLeftLabel } from "./format.js"
 import { token } from "./tui-theme.js"
 import { c, h } from "./tui-h.ts"
 
@@ -78,6 +79,17 @@ export function Sidebar(props: { entry: () => StateEntry | null }) {
       },
     })
 
+  // B20: how far this session is from the compaction trigger (the usable
+  // window, the same denominator the percentages above use), in the user's
+  // own units: "~46k to compaction (30%)". Same muted style as the `updated`
+  // line below. Hidden entirely when the distance is not computable (no
+  // usable window measured yet) - no placeholder row.
+  const compactLeft = (): string | null => {
+    const x = e()
+    if (!x) return null
+    return compactionLeftLabel(num(x.ctx), num(x.usable))
+  }
+
   return h("box", {
     flexDirection: "column",
     get children() {
@@ -122,6 +134,21 @@ export function Sidebar(props: { entry: () => StateEntry | null }) {
               optionalRow("system", () => e()?.categories?.system),
               optionalRow("tool schemas", () => e()?.categories?.toolSchemas),
               row("other", () => e()?.categories?.other),
+              c(Show, {
+                get when() {
+                  return compactLeft() != null
+                },
+                get children() {
+                  return h("text", {
+                    get fg() {
+                      return muted()
+                    },
+                    get children() {
+                      return compactLeft() ?? ""
+                    },
+                  })
+                },
+              }),
               c(Show, {
                 get when() {
                   return e()?.compactStale === true

@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import type { StateEntry } from "./tui-data.js"
-import { collectFamily, ctxCell, fit, fmt, num, panelLayout, splitFamily, subtreeTotals, sumCtx, sumLifetime, toolOutEntries, updatedCell, familyTail } from "./tui-data.js"
+import { collectFamily, compactLineOf, ctxCell, fit, fmt, num, panelLayout, splitFamily, subtreeTotals, sumCtx, sumLifetime, toolOutEntries, updatedCell, familyTail } from "./tui-data.js"
 import { token } from "./tui-theme.js"
 import { c as comp, h } from "./tui-h.ts"
 import {
@@ -854,12 +854,13 @@ export function BreakdownPanel(props: {
       },
     })
 
-  const compactLine = (): string =>
-    "  compact at " +
-    fmt(num(data().root?.usable)) +
-    (num(data().root?.reserve) > 0
-      ? " (" + fmt(num(data().root?.reserve)) + " reserve)"
-      : "")
+  // B20: the compact-at line now also says how far the session is FROM the
+  // trigger, in the same units: `compact at 154k (23k reserve) - ~46.0k left
+  // (23%)`. The composition lives in the SHARED pure helper compactLineOf()
+  // (lib/tui-data.js) so the unit harness pins the real row - no second copy
+  // to drift - and it is width-budgeted for panelLayout's 60-column default
+  // grid (worst case 58 cols; the tail is the short "left" form on purpose).
+  const compactLine = (): string => compactLineOf(data().root)
 
   // B21 (2.0.6): the hit rate reads the SAME entry trio the raw figures come
   // from (read / write / input — the entry's input is the FULL prompt, see
