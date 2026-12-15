@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T105, T57l, T80a-b, T85b (218 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T110, T57l, T80a-b, T85b (223 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -2588,7 +2588,7 @@ const ccModT78 = await import(
   pathToFileURL(join(repoRoot, "lib", "category-color.js")).href
 );
 check("T78 categoryColorCss: palette pinned, hues spaced, gray fallback", () => {
-  const CATS = ["system", "toolSchemas", "user", "assistant", "reasoning", "toolArgs", "toolOut", "other"];
+  const CATS = ["system", "toolSchemas", "user", "assistant", "reasoning", "toolArgs", "toolOut", "media", "other"];
   const PINNED = {
     user: "hsl(210, 60%, 62%)",
     assistant: "hsl(140, 50%, 60%)",
@@ -2597,6 +2597,7 @@ check("T78 categoryColorCss: palette pinned, hues spaced, gray fallback", () => 
     toolOut: "hsl(175, 50%, 60%)",
     system: "hsl(330, 45%, 62%)",
     toolSchemas: "hsl(90, 40%, 62%)",
+    media: "hsl(240, 55%, 66%)",
     other: "hsl(0, 0%, 58%)",
   };
   const css = {};
@@ -2604,8 +2605,8 @@ check("T78 categoryColorCss: palette pinned, hues spaced, gray fallback", () => 
     css[c] = ccModT78.categoryColorCss(c);
     assert(css[c] === PINNED[c], `${c} pinned, got ${css[c]}`);
   }
-  // Eight categories -> eight distinct colors (no accidental collision).
-  assert(new Set(Object.values(css)).size === 8, `8 distinct palette colors, got ${new Set(Object.values(css)).size}`);
+  // Nine categories -> nine distinct colors (no accidental collision).
+  assert(new Set(Object.values(css)).size === 9, `9 distinct palette colors, got ${new Set(Object.values(css)).size}`);
   // The seven chromatic hues stay >= 30 degrees apart (wrap-aware), so the
   // palette never asks the eye to separate neighbors a hash could have picked.
   // Hue is parsed from the MODULE's css values (not from the PINNED table):
@@ -2635,7 +2636,7 @@ check("T78 categoryColorCss: palette pinned, hues spaced, gray fallback", () => 
 });
 
 // T79 (B27, 2.0.7) - donut segment math behind the Desktop context rings: the
-// ring is a picture of the SAME eight category numbers the table shows, so
+// ring is a picture of the SAME nine category numbers the table shows, so
 // the math must be a lossless, order-stable, gap-aware turn-to-fractions
 // mapping with honest edges (no data -> no segments; a lone category owns the
 // full circle with NO gap - a gap on a single full ring reads as a bug).
@@ -3761,11 +3762,15 @@ check("T29 subagent roll-up survives a child idle, swept by the parent idle", ()
 // to the schema or only to the builder would silently arrive as undefined in
 // the panel.
 const DESKTOP_ROW_KEYS_EXPECTED = [
-  "agent", "assistant", "ctx", "depth", "est", "input", "lifetime", "lifetimeCost", "modelID", "other", "parentID",
-  "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
+  "agent", "assistant", "ctx", "depth", "est", "input", "lifetime", "lifetimeCost", "media", "mediaBytes", "mediaItems",
+  "modelID", "other", "parentID", "preCtx", "preDenom", "preSource", "providerID", "reasoning", "reserve",
   "sessionID", "source", "startedAt", "stale", "system", "toolArgs", "toolOut", "toolSchemas",
   "updatedAt", "usable", "user",
 ].sort();
+// 2.1.3: the media metadata rides the same optional set as the other
+// upgrade-window keys (an older server does not emit it; the builder still
+// always does, flattened to 0).
+const DESKTOP_ROW_OPTIONAL_EXPECTED = ["depth", "est", "lifetime", "lifetimeCost", "mediaBytes", "mediaItems", "startedAt"];
 const rpcMod = await import(pathToFileURL(join(repoRoot, "lib", "rpc.js")).href);
 check("T30 desktop RPC row schema matches the server row builder", () => {
   const schema =
@@ -3782,20 +3787,17 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
   assert(
     schema.required.slice().sort().join(",") ===
       schemaKeys
-        .filter((key) => !["startedAt", "depth", "lifetime", "lifetimeCost", "est"].includes(key))
+        .filter((key) => !DESKTOP_ROW_OPTIONAL_EXPECTED.includes(key))
         .join(","),
-    "every row property except startedAt/depth/lifetime/lifetimeCost/est must be required",
+    `every row property except ${DESKTOP_ROW_OPTIONAL_EXPECTED.join("/")} must be required`,
   );
-  assert(
-    !schema.required.includes("startedAt") &&
-      Object.prototype.hasOwnProperty.call(schema.properties, "startedAt"),
-    "startedAt must be optional (an older server does not emit it)",
-  );
-  assert(
-    !schema.required.includes("depth") &&
-      Object.prototype.hasOwnProperty.call(schema.properties, "depth"),
-    "depth must be optional (an older server does not emit it)",
-  );
+  for (const optionalKey of DESKTOP_ROW_OPTIONAL_EXPECTED) {
+    assert(
+      !schema.required.includes(optionalKey) &&
+        Object.prototype.hasOwnProperty.call(schema.properties, optionalKey),
+      `${optionalKey} must be optional (an older server does not emit it)`,
+    );
+  }
   const row = mod.toDesktopRow({
     sessionID: "ses_DESKTOP",
     parentID: null,
@@ -3821,6 +3823,7 @@ check("T30 desktop RPC row schema matches the server row builder", () => {
   assert(row.assistant === 0 && row.other === 0, "absent categories flatten to 0");
   assert(row.updatedAt === "" && row.stale === false, "absent time / stale flag flatten");
   assert(row.lifetime === 0 && row.lifetimeCost === 0, "absent lifetime flattens to 0");
+  assert(row.mediaItems === 0 && row.mediaBytes === 0, "absent media flattens to 0 (the builder always emits the optional-on-the-wire keys)");
   assert(row.user === 3 && row.ctx === 10, "present values survive");
 });
 
@@ -7396,8 +7399,500 @@ check("T105 README and CHANGELOG document the toggle, not a config option", () =
   );
 });
 
+// T106 (2.1.3) - the mediaOf detection matrix. The residual relabel is only as
+// honest as the detector behind it: every part shape the hosts actually ship
+// must count (or not) exactly as documented, junk must be skipped (never a
+// throw - the hook cannot fail on a poisoned payload), and the cap must hold.
+check("T106 mediaOf: the detection matrix (types, data URLs, tool-result files, junk, cap)", () => {
+  const m = mod.mediaOf;
+  assert(typeof m === "function", "mediaOf exported from index.js");
+  // Empty / malformed inputs read as no media, never a throw.
+  assert(JSON.stringify(m(null)) === '{"items":0,"bytes":0}', "null context");
+  assert(JSON.stringify(m({})) === '{"items":0,"bytes":0}', "no messages");
+  assert(JSON.stringify(m({ messages: "junk" })) === '{"items":0,"bytes":0}', "non-array messages");
+  assert(
+    JSON.stringify(m({ messages: [{ role: "user", content: "plain text" }] })) ===
+      '{"items":0,"bytes":0}',
+    "string content has no parts to walk",
+  );
+  // The five media part types count wherever they sit; text never does.
+  // "media" is the REAL @opencode/ai MediaPart kind the host ships (the
+  // others are the legacy/synthetic aliases).
+  const typed = m({
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi" }, { type: "file" }] },
+      {
+        role: "assistant",
+        content: [{ type: "image" }, { type: "audio" }, { type: "video" }, { type: "media" }],
+      },
+    ],
+  });
+  assert(typed.items === 5 && typed.bytes === 0, `typed parts: ${JSON.stringify(typed)}`);
+  // Inline data: URLs are the only measurable bytes on the legacy shapes:
+  // base64 length x 3/4 (header stripped). "QUJD" is 4 base64 chars = 3 bytes.
+  const inline = m({
+    messages: [{ role: "user", content: [{ type: "file", url: "data:image/png;base64,QUJD" }] }],
+  });
+  assert(inline.items === 1 && inline.bytes === 3, `data URL bytes: ${JSON.stringify(inline)}`);
+  // THE REAL HOST SHAPE (C1 review fix): @opencode/ai MediaPart - the payload
+  // nests under media.source, NOT on the part. A "base64" source measures
+  // len*3/4 with ASCII whitespace stripped first (wrapped base64 would
+  // otherwise inflate the reading by ~1.3%).
+  const hostPart = m({
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "media",
+            media: { source: { type: "base64", data: "QU\r\nJD " }, info: { mime: "image/png" } },
+            filename: "x.png",
+          },
+        ],
+      },
+    ],
+  });
+  assert(hostPart.items === 1 && hostPart.bytes === 3, `host MediaPart base64: ${JSON.stringify(hostPart)}`);
+  // A "bytes" source: in-process the data can be a typed array (byteLength);
+  // its JSON-encoded form is a base64 string (same 3/4 math).
+  const hostBytes = m({
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "media", media: { source: { type: "bytes", data: { byteLength: 11 } } }, filename: "x.bin" },
+        ],
+      },
+    ],
+  });
+  assert(hostBytes.items === 1 && hostBytes.bytes === 11, `host MediaPart bytes source: ${JSON.stringify(hostBytes)}`);
+  const hostBytesB64 = m({
+    messages: [
+      { role: "user", content: [{ type: "media", media: { source: { type: "bytes", data: "QUJD" } } }] },
+    ],
+  });
+  assert(
+    hostBytesB64.items === 1 && hostBytesB64.bytes === 3,
+    `host MediaPart bytes-as-base64 string: ${JSON.stringify(hostBytesB64)}`,
+  );
+  // "url" / "ref" sources: item yes, 0 bytes - the size is unknown without
+  // fetching, which the plugin never does.
+  const hostUrl = m({
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "media",
+            media: { source: { type: "url", url: "https://example.invalid/a.png" } },
+            filename: "a.png",
+          },
+        ],
+      },
+    ],
+  });
+  assert(hostUrl.items === 1 && hostUrl.bytes === 0, `host MediaPart url source: ${JSON.stringify(hostUrl)}`);
+  const hostRef = m({
+    messages: [{ role: "user", content: [{ type: "media", media: { source: { type: "ref", ref: "file:///x" } } }] }],
+  });
+  assert(hostRef.items === 1 && hostRef.bytes === 0, `host MediaPart ref source: ${JSON.stringify(hostRef)}`);
+  // Empty-string fields must not shadow a measurable one: BOTH legacy fields
+  // are read and the larger reading wins, in either order.
+  const shadowUrl = m({
+    messages: [{ role: "user", content: [{ type: "file", url: "data:image/png;base64,QUJD", uri: "" }] }],
+  });
+  assert(shadowUrl.items === 1 && shadowUrl.bytes === 3, `empty uri must not shadow the data URL: ${JSON.stringify(shadowUrl)}`);
+  const shadowUri = m({
+    messages: [{ role: "user", content: [{ type: "file", url: "", uri: "data:image/png;base64,QUJD" }] }],
+  });
+  assert(shadowUri.items === 1 && shadowUri.bytes === 3, `empty url must not shadow the data uri: ${JSON.stringify(shadowUri)}`);
+  // A data: URL on a NON-media part still counts (hosts inline images in
+  // text-typed parts in the wild), via url or uri alike.
+  const sneaky = m({
+    messages: [
+      { role: "user", content: [{ type: "text", text: "x", uri: "data:image/png;base64,QUJDRA=" }] },
+    ],
+  });
+  assert(sneaky.items === 1 && sneaky.bytes === 5, `uri data URL: ${JSON.stringify(sneaky)}`);
+  // URL-safe base64 (- and _) keeps one char per unit - same math.
+  const urlSafe = m({
+    messages: [{ role: "user", content: [{ type: "image", url: "data:image/png;base64,QUJD-_" }] }],
+  });
+  assert(urlSafe.bytes === 4, `url-safe base64: ${JSON.stringify(urlSafe)}`);
+  // A data URL WITHOUT the base64 marker (percent-encoded payload) has no
+  // cheap byte math: item yes, bytes fail open to 0.
+  const noMarker = m({
+    messages: [{ role: "user", content: [{ type: "file", url: "data:text/plain,hello" }] }],
+  });
+  assert(noMarker.items === 1 && noMarker.bytes === 0, `no base64 marker: ${JSON.stringify(noMarker)}`);
+  // Remote URIs: an item, zero bytes - the size is unknown without fetching,
+  // which the plugin never does.
+  const remote = m({
+    messages: [
+      {
+        role: "user",
+        content: [{ type: "image", url: "https://example.invalid/a.png" }],
+      },
+    ],
+  });
+  assert(remote.items === 1 && remote.bytes === 0, `remote URI: ${JSON.stringify(remote)}`);
+  // Tool-result content file items are media too (toolResultChars skips them,
+  // so their tokens are residual); text items inside the same content array
+  // are not.
+  const toolRes = m({
+    messages: [
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            result: {
+              type: "content",
+              value: [
+                { type: "file", uri: "data:image/png;base64,QUJD" },
+                { type: "text", text: "not media" },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  assert(toolRes.items === 1 && toolRes.bytes === 3, `tool-result file: ${JSON.stringify(toolRes)}`);
+  // Junk shapes inside the walk are skipped silently.
+  const junk = m({
+    messages: [
+      { role: "user", content: [null, 42, "str", { type: "image" }, { type: "tool-result", result: 7 }] },
+    ],
+  });
+  assert(junk.items === 1 && junk.bytes === 0, `junk skipped: ${JSON.stringify(junk)}`);
+  // The cap: a poisoned payload cannot explode the annotation.
+  const capped = m({
+    messages: [
+      { role: "user", content: Array.from({ length: 5000 }, () => ({ type: "image" })) },
+    ],
+  });
+  assert(capped.items === 4096, `cap: ${JSON.stringify(capped)}`);
+});
+
+// T107 (2.1.3) - the shared display units: byte formatting, the muted detail,
+// the media-row composition and the Desktop wire flattening. The
+// buildLiveLinesV2 wording pins live in T109; this is the reusable layer
+// every surface composes from.
+const tuiDataModT107 = await import(
+  pathToFileURL(join(repoRoot, "lib", "tui-data.js")).href
+);
+check("T107 media display units: humanBytes / mediaDetail / mediaRow / mediaRowOf / row flatten", () => {
+  // humanBytes: kB/MB at one decimal, empty (NOT "~0 B") when nothing is
+  // measurable - remote URIs carry no bytes and the renderers omit the size.
+  assert(formatMod.humanBytes(0) === "", "0 bytes -> empty");
+  assert(formatMod.humanBytes(-5) === "", "negative -> empty");
+  assert(formatMod.humanBytes(9) === "9 B", "bytes range");
+  assert(formatMod.humanBytes(2048) === "2.0 kB", "kB range");
+  assert(formatMod.humanBytes(1258291) === "1.3 MB", "MB range");
+  assert(formatMod.humanBytes("junk") === "", "junk -> empty");
+  // mediaDetail: the items gate (no items -> empty detail, the row reads as a
+  // plain 0), bytes omitted when 0.
+  assert(formatMod.mediaDetail(0, 500) === "", "no items -> no detail");
+  assert(formatMod.mediaDetail(3, 1258291) === "(3 items, ~1.3 MB)", "items + bytes");
+  assert(formatMod.mediaDetail(3, 0) === "(3 items)", "bytes omitted when 0");
+  assert(formatMod.mediaDetail("x", 5) === "", "junk items -> no detail");
+  // mediaRow: the ONE media-row composition (fixed label, the category cell
+  // as the value, the muted annotation only when items exist).
+  assert(
+    JSON.stringify(formatMod.mediaRow(0, 500, 0)) === '{"label":"media","value":0,"detail":""}',
+    "media-free -> plain 0 row",
+  );
+  assert(
+    JSON.stringify(formatMod.mediaRow(2, 2048, 50)) === '{"label":"media","value":50,"detail":"(2 items, ~2.0 kB)"}',
+    "media cell + annotation",
+  );
+  assert(
+    formatMod.mediaRow("x", 5, "junk").value === 0 && formatMod.mediaRow("x", 5, "junk").detail === "",
+    "junk inputs -> 0 / no detail",
+  );
+  // mediaRowOf: the sidebar's one composition. The VALUE is the media cell
+  // (media and other partition the residual); the detail reacts to the
+  // per-measurement metadata through the ONE sanitiser.
+  const rowOf = tuiDataModT107.mediaRowOf;
+  assert(JSON.stringify(rowOf(null)) === '{"label":"media","value":0,"detail":""}', "null entry");
+  assert(
+    JSON.stringify(rowOf({ categories: { media: 0, other: 50 } })) === '{"label":"media","value":0,"detail":""}',
+    "media-free session -> plain 0 row",
+  );
+  assert(
+    JSON.stringify(rowOf({ categories: { media: 50, other: 0 }, media: { items: 2, bytes: 2048 } })) ===
+      '{"label":"media","value":50,"detail":"(2 items, ~2.0 kB)"}',
+    "media session -> annotated row",
+  );
+  assert(
+    JSON.stringify(rowOf({ categories: { media: 50 }, media: { items: 3, bytes: 0 } })) ===
+      '{"label":"media","value":50,"detail":"(3 items)"}',
+    "bytes omitted when unmeasurable",
+  );
+  assert(JSON.stringify(rowOf({ media: { items: 0, bytes: 500 } })) === '{"label":"media","value":0,"detail":""}', "items gate");
+  assert(JSON.stringify(rowOf({ media: "junk" })) === '{"label":"media","value":0,"detail":""}', "malformed media -> absent");
+  assert(JSON.stringify(rowOf({ media: { items: -5 } })) === '{"label":"media","value":0,"detail":""}', "negative items -> absent");
+  assert(JSON.stringify(rowOf({ media: { items: 9999, bytes: 5 }, categories: { media: 50 } })) === '{"label":"media","value":50,"detail":"(4096 items, ~5 B)"}', "metadata clamped through the cap");
+  // Desktop wire flattening: present values survive, absent flatten to 0
+  // (T30 pins the key lists; this pins the carried values). 2.1.3 owner
+  // rework: the media CATEGORY cell flattens alongside the metadata.
+  const withMedia = mod.toDesktopRow({ sessionID: "ses_T107", categories: { media: 50 }, media: { items: 2, bytes: 2048 } });
+  assert(withMedia.media === 50, "the media cell flattens onto the row");
+  assert(withMedia.mediaItems === 2 && withMedia.mediaBytes === 2048, "media metadata flattens onto the row");
+  const noMedia = mod.toDesktopRow({ sessionID: "ses_T107", categories: {} });
+  assert(noMedia.media === 0 && noMedia.mediaItems === 0 && noMedia.mediaBytes === 0, "no media flattens to 0");
+});
+
+// T108 (2.1.3) - the state round-trip. media follows the SAME owner as the
+// categories it annotates (M1 review fix): it persists with the breakdown
+// that owns the categories, is omitted entirely when there is none, is
+// INHERITED by an unmeasured same-model write alongside the categories
+// (dropping it would flicker the label back to `other` while the
+// media-inflated residual stayed on screen), is dropped when the model
+// rotates (a borrowed entry must not acquire foreign media), and a borrowed
+// snapshot carries it so the label stays honest on another instance.
+check("T108 writeStateFile: media follows the categories' owner (persist, inherit, drop on rotation), survives a borrow", () => {
+  // safeMedia pins: the sanitiser is the single reader-side gate.
+  assert(estModT76.safeMedia(null) === null, "null -> null");
+  assert(estModT76.safeMedia("junk") === null, "non-object -> null");
+  assert(estModT76.safeMedia([1]) === null, "array -> null");
+  assert(estModT76.safeMedia({ items: 0, bytes: 9e9 }) === null, "items gate: bytes alone fabricate nothing");
+  assert(
+    JSON.stringify(estModT76.safeMedia({ items: 2, bytes: 2048 })) === '{"items":2,"bytes":2048}',
+    "a well-formed pair survives verbatim",
+  );
+  assert(
+    JSON.stringify(estModT76.safeMedia({ items: 2, bytes: "x" })) === '{"items":2,"bytes":0}',
+    "junk bytes fail open to 0 (items is the gate, not bytes)",
+  );
+  assert(
+    estModT76.safeMedia({ items: "3", bytes: 5 }) === null,
+    "non-numeric items read as absent (strict, like every sanitiser - no string coercion)",
+  );
+  // Caps (M2 review fix): clamped, not rejected - aligned with the detector
+  // cap (4096) and the sane byte magnitude (1e12, like the lifetime totals).
+  assert(
+    JSON.stringify(estModT76.safeMedia({ items: 9999, bytes: 5 })) === '{"items":4096,"bytes":5}',
+    "items clamped to the detector cap",
+  );
+  assert(
+    JSON.stringify(estModT76.safeMedia({ items: 2, bytes: 2e12 })) === '{"items":2,"bytes":1000000000000}',
+    "bytes clamped to the sane magnitude",
+  );
+  const sid = "ses_MEDIA_RT";
+  const liveShape = (extra = {}) => ({
+    model: "model-alpha",
+    userChars: 400,
+    assistantChars: 300,
+    reasoningChars: 0,
+    toolArgsChars: 0,
+    toolOutChars: 0,
+    toolOutByTool: {},
+    systemChars: 250,
+    toolSchemasChars: null,
+    reclaim: null,
+    capturedAt: new Date().toISOString(),
+    source: "context-hook",
+    ...extra,
+  });
+  // A measured write with media persists it verbatim.
+  cacheMod.breakdownCache.set(sid, liveShape({ mediaItems: 2, mediaBytes: 2048 }));
+  quietErr(() => mod.writeStateFile(sid, "model-alpha", "test-provider", 1000, 1000, 0));
+  let e = read()[sid];
+  assert(
+    e && e.media && e.media.items === 2 && e.media.bytes === 2048,
+    `media persisted: ${JSON.stringify(e && e.media)}`,
+  );
+  assert(e.categories.user === 400, "categories measured alongside");
+  // 2.1.3 owner rework: the residual PARTITIONS - with detections the whole
+  // residual goes to the media cell and other reads 0.
+  assert(
+    e.categories.media === 50 && e.categories.other === 0,
+    `residual partitions into media 50 / other 0, got ${e.categories.media}/${e.categories.other}`,
+  );
+  // A borrowed snapshot (cache cleared, state only) keeps the honest label:
+  // stateEntryToBreakdown carries media WITH the residual it annotates.
+  cacheMod.breakdownCache.delete(sid);
+  const borrowed = v2ModT73
+    .buildLiveLinesV2(sid, "model-alpha", "test-provider", 1000, 1000, 0)
+    .find((l) => l.trim().startsWith("media"));
+  assert(
+    !!borrowed && borrowed.includes("50") && borrowed.includes("(2 items, ~2.0 kB)"),
+    `borrowed snapshot keeps the media label: ${borrowed}`,
+  );
+  // An unmeasured same-model write (mirror/idle: no breakdown) INHERITS the
+  // categories AND the media with them (M1 review fix) - the residual on
+  // screen is still the media-inflated number, so the label must follow.
+  quietErr(() => mod.writeStateFile(sid, "model-alpha", "test-provider", 1200, 1200, 0));
+  e = read()[sid];
+  assert(e.ctx === 1200, `mirror write landed: ${e.ctx}`);
+  assert(e.categories.user === 400, `categories inherited: ${e.categories.user}`);
+  assert(
+    e.categories.media === 250 && e.categories.other === 0,
+    `media attribution inherited (items > 0), cell re-derived from the recomputed residual (input 1200 - 950 text = 250): ${e.categories.media}/${e.categories.other}`,
+  );
+  assert(
+    e.media && e.media.items === 2 && e.media.bytes === 2048,
+    `mirror write inherits media with the categories: ${JSON.stringify(e.media)}`,
+  );
+  // A model-rotation write drops the media (no inherited categories -> no
+  // inherited media): a borrowed entry must not acquire foreign media.
+  quietErr(() => mod.writeStateFile(sid, "model-beta", "test-provider", 1200, 1200, 0));
+  e = read()[sid];
+  assert(
+    !Object.prototype.hasOwnProperty.call(e, "media"),
+    `a model-rotation write must not carry the old model's media: ${JSON.stringify(e.media)}`,
+  );
+  assert(e.categories.user === 0, "the rotated entry re-measures from zero (pc null)");
+  assert(
+    e.categories.media === 0,
+    `a rotated entry re-measures with media 0 (no inherited items): ${e.categories.media}`,
+  );
+  // A media-free MEASURED write omits the field entirely (the house rule:
+  // nothing measured -> no field; legacy entries read identically).
+  const sid0 = "ses_MEDIA_FREE";
+  cacheMod.breakdownCache.set(sid0, liveShape());
+  quietErr(() => mod.writeStateFile(sid0, "model-alpha", "test-provider", 1000, 1000, 0));
+  e = read()[sid0];
+  assert(
+    !Object.prototype.hasOwnProperty.call(e, "media"),
+    "media-free measurement -> no media field",
+  );
+  assert(
+    e.categories.media === 0 && e.categories.other === 50,
+    `media-free measurement partitions the whole residual into other: ${e.categories.media}/${e.categories.other}`,
+  );
+  cacheMod.breakdownCache.delete(sid0);
+});
+
+// T109 (2.1.3) - the partition must not move the MATH. `media` and `other`
+// split the SAME residual (input - sum of the 7 text categories): a media
+// session prints the annotated media row PLUS a plain `other 0`; a media-free
+// session keeps the exact pre-2.1.3 `other` wording. The calibration line
+// still adds up (the B25 guard sums both residual rows), and all wordings are
+// pinned exactly so a silent drift in either direction fails the gate.
+check("T109 buildLiveLinesV2: the media/other partition changes the labels, never the number or the calibration", () => {
+  const liveShape = (extra = {}) => ({
+    model: "model-alpha",
+    userChars: 400,
+    assistantChars: 300,
+    reasoningChars: 0,
+    toolArgsChars: 0,
+    toolOutChars: 0,
+    systemChars: 250,
+    toolSchemasChars: null,
+    capturedAt: new Date().toISOString(),
+    source: "context-hook",
+    ...extra,
+  });
+  // Same measurement, one with media and one without: 950 text + 50 residual
+  // against an exact input of 1000.
+  cacheModT73.breakdownCache.set("ses_T109M", liveShape({ mediaItems: 2, mediaBytes: 2048 }));
+  cacheModT73.breakdownCache.set("ses_T109O", liveShape());
+  try {
+    const mediaLines = v2ModT73
+      .buildLiveLinesV2("ses_T109M", "model-alpha", "test-provider", 1000, 1000, 0)
+      .map((l) => l.trim());
+    const mediaLine = mediaLines.find((l) => l.startsWith("media"));
+    assert(
+      !!mediaLine,
+      "a media measurement prints the media row",
+    );
+    assert(
+      mediaLine ===
+        "media       50 (2 items, ~2.0 kB) (= input - sum of text estimates; media tokens are priced provider-side)",
+      `media wording pinned exactly, got: ${mediaLine}`,
+    );
+    // The partition's zero half: `other` keeps its own row and reads a plain
+    // 0 - the residual went to media, the table still names both cells.
+    const otherZero = mediaLines.indexOf("other       0");
+    assert(otherZero > -1, `a media session prints a plain "other 0" row, got: ${mediaLines.join(" | ")}`);
+    assert(
+      mediaLines.findIndex((l) => l.startsWith("media")) < otherZero,
+      "the media row prints before the other row",
+    );
+    // The calibration is untouched: the table still sums to the exact input
+    // (the partition moves the residual between two cells without adding any).
+    const cal = v2ModT73
+      .buildLiveLinesV2("ses_T109M", "model-alpha", "test-provider", 1000, 1000, 0)
+      .find((l) => l.includes("calibration"));
+    assert(
+      !!cal && cal.includes("table=1.0k") && cal.includes("exact=1.0k") && cal.includes("(ok)"),
+      `calibration unchanged under the partition: ${cal}`,
+    );
+    // The legacy branch is pinned just as hard: a media-free payload keeps
+    // the exact `other` wording and the SAME residual number, with no media
+    // row anywhere.
+    const freeLines = v2ModT73
+      .buildLiveLinesV2("ses_T109O", "model-alpha", "test-provider", 1000, 1000, 0)
+      .map((l) => l.trim());
+    const otherLine = freeLines.find((l) => l.startsWith("other"));
+    assert(
+      !!otherLine && otherLine === "other       50 (= input - sum of estimates)",
+      `legacy other wording pinned exactly, got: ${otherLine}`,
+    );
+    assert(
+      !freeLines.some((l) => l.startsWith("media")),
+      "a media-free payload prints no media row",
+    );
+  } finally {
+    cacheModT73.breakdownCache.delete("ses_T109M");
+    cacheModT73.breakdownCache.delete("ses_T109O");
+  }
+});
+
+// T110 (2.1.3) - the residual partition property: `media` and `other` are two
+// cells of ONE residual, so media+other equals the old single residual in
+// BOTH branches, and sumCategories counts each token exactly once (the 9th
+// cell must not double-count the partitioned residual). Legacy categories
+// without the cell read 0 and keep their 8-key sum.
+check("T110 breakdownCategories partition + sumCategories counts the residual once", () => {
+  // 950 measured against 1000 -> residual 50.
+  const base = { userChars: 400, assistantChars: 300, systemChars: 250 };
+  const withItems = mod.breakdownCategories({ ...base, mediaItems: 3, mediaBytes: 4096 }, 1000);
+  const withoutItems = mod.breakdownCategories({ ...base }, 1000);
+  assert(
+    withItems.media === 50 && withItems.other === 0,
+    `items > 0: the whole residual goes to media, got ${withItems.media}/${withItems.other}`,
+  );
+  assert(
+    withoutItems.media === 0 && withoutItems.other === 50,
+    `items == 0: the whole residual stays in other, got ${withoutItems.media}/${withoutItems.other}`,
+  );
+  assert(
+    withItems.media + withItems.other === 50 && withoutItems.media + withoutItems.other === 50,
+    "media + other == the old single residual in both branches",
+  );
+  // The clamp edge: a zero residual with detections stays all-zero (no
+  // fabricated media tokens).
+  const zeroResidual = mod.breakdownCategories({ ...base, mediaItems: 2 }, 950);
+  assert(zeroResidual.media === 0 && zeroResidual.other === 0, "a zero residual partitions to 0/0");
+  // sumCategories includes media without double-counting: the 9-key sum
+  // equals the measured total, and moving the residual between the two cells
+  // never changes it.
+  const cats = {
+    user: 400,
+    assistant: 300,
+    reasoning: 0,
+    toolArgs: 0,
+    toolOut: 0,
+    system: 250,
+    toolSchemas: null,
+    media: 50,
+    other: 0,
+  };
+  const catsFlipped = { ...cats, media: 0, other: 50 };
+  assert(mod.sumCategories(cats) === 1000, `sumCategories includes media: ${mod.sumCategories(cats)}`);
+  assert(mod.sumCategories(cats) === mod.sumCategories(catsFlipped), "the partition total is branch-independent");
+  // Legacy persisted categories (no media cell) read 0 and keep the 8-key sum.
+  const legacy = mod.safeCategories({ user: 100, assistant: 200, other: 700 });
+  assert(legacy.media === 0, "legacy categories without a media cell read 0");
+  assert(mod.sumCategories(legacy) === 1000, "legacy sum unchanged");
+});
+
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T105, T57l, T80a, T80b, T85b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T110, T57l, T80a, T80b, T85b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -7723,7 +8218,7 @@ console.log("\n(g) Desktop GUI bundle...");
       fatal("gui/panel.tsx lost the per-subagent / family category lines - the breakdown is gone");
     }
     // The summed line must match the canonical /cx "family cats": DESCENDANTS
-    // only (the root's own categories are the eight rows above), or the two
+    // only (the root's own categories are the nine rows above), or the two
     // surfaces would print different numbers under the same name.
     if (!panelSrc.includes("rows().slice(1)")) {
       fatal("the Family cats line no longer excludes the root - it would double-count the session");

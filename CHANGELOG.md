@@ -4,6 +4,26 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.1.3 - 2026-12-15
+
+- **Media is a true 9th category (2.1.3).** Sessions with images or
+  file attachments used to show a huge, unexplained `other` row: media is
+  consumed as provider-priced media tokens, which the char heuristic never
+  prices, so all of it landed in the residual. **2.1.3** detects media and
+  attributes the residual to a real `media` category row: `media 5.6k
+  (3 items, ~1.2 MB) (= input - sum of text estimates; media tokens are priced
+  provider-side)` plus a plain `other 0` in the breakdown log, a fixed
+  `media` row with a muted detail in the sidebar, a `media` row in
+  `/context-diff`, and a `Media` row in the Desktop panel (bars, ring segment,
+  legend - `Media 0` stays listed while a zero value renders no arc). The
+  media NUMBER is the residual attributed to those parts - it includes the
+  estimation error and is never a provider-exact media figure; the plugin
+  never token-estimates media itself (byte-based math would be wrong by
+  orders of magnitude). Media-free sessions read `other N (= input - sum of
+  estimates)` byte-identically to 2.1.2, the calibration line still adds up
+  (the partition sums back to the one residual), and legacy state entries
+  without the media cell read 0.
+
 ## 2.1.2 - 2026-12-14
 
 - **The Desktop usage pill can be toggled (issue #1).** A + menu item

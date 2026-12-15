@@ -11,7 +11,7 @@
 import { usePlugin } from "@opencode/plugin/tui"
 import { Show } from "solid-js"
 import type { StateEntry } from "./tui-data.js"
-import { fmt, num, updatedAt } from "./tui-data.js"
+import { fmt, num, updatedAt, mediaRowOf } from "./tui-data.js"
 import { compactionLeftLabel } from "./format.js"
 import { token } from "./tui-theme.js"
 import { c, h } from "./tui-h.ts"
@@ -90,6 +90,16 @@ export function Sidebar(props: { entry: () => StateEntry | null }) {
     return compactionLeftLabel(num(x.ctx), num(x.usable))
   }
 
+  // 2.1.3 owner rework: media is a TRUE 9th category, so the sidebar renders
+  // a FIXED `media` row (the categories.media cell - 0 in media-free
+  // sessions; media and other partition the residual) plus a muted detail
+  // line (items + bytes) when the measurement detected media parts. Read
+  // INSIDE the getters so the annotation follows the entry on every poll
+  // (media metadata lands with the first measured request, after the row
+  // mounted).
+  const mediaCell = (): { label: string; value: number; detail: string } =>
+    mediaRowOf(e())
+
   return h("box", {
     flexDirection: "column",
     get children() {
@@ -133,6 +143,34 @@ export function Sidebar(props: { entry: () => StateEntry | null }) {
               row("tool out", () => e()?.categories?.toolOut),
               optionalRow("system", () => e()?.categories?.system),
               optionalRow("tool schemas", () => e()?.categories?.toolSchemas),
+              // The media category row (2.1.3 owner rework): fixed label, the
+              // categories.media cell as the value, and the muted items+bytes
+              // detail under it when the metadata exists.
+              h("text", {
+                get fg() {
+                  return muted()
+                },
+                get children() {
+                  return line(mediaCell().label, mediaCell().value)
+                },
+              }),
+              c(Show, {
+                get when() {
+                  return mediaCell().detail !== ""
+                },
+                get children() {
+                  return h("text", {
+                    get fg() {
+                      return muted()
+                    },
+                    get children() {
+                      return `  ${mediaCell().detail}`
+                    },
+                  })
+                },
+              }),
+              // `other` keeps its own row: the residual when nothing was
+              // detected, 0 when the residual went to the media row above.
               row("other", () => e()?.categories?.other),
               c(Show, {
                 get when() {

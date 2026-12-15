@@ -24,7 +24,8 @@ counts exist only at the provider, after a step finishes.
 | toolOut     | What tools returned: file contents, command output. Often the biggest lever - old large results stay in the context until compaction. |
 | system      | The system prompt (host + agent instructions). |
 | toolSchemas | JSON definitions of the tools the model can call. |
-| other       | Everything the buckets above do not classify. |
+| media       | Detected attachments (images/files) - the residual attributed to them when the measurement saw any (2.1.3), with an item count and an approximate size. The tokens themselves are priced provider-side, never re-estimated. |
+| other       | The residual when nothing was detected (0 when attachments were - it goes to `media` then). |
 
 The sum of the categories is the measured prompt. The window shown in
 percentages is the USABLE window: the model's stated context limit minus the

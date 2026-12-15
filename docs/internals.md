@@ -296,6 +296,88 @@ capsule keeps rendering per data, as in 2.1.1. Moving the pill is not
 supported - its position is fixed by the host's composer pill region, which
 exposes no alignment API.
 
+## The media category (2.1.3)
+
+A session with image or file attachments used to show a huge, unexplained
+`other` row. The reason is structural: the char heuristic prices TEXT only
+(`toolResultChars` and the user-part loop deliberately skip media parts), while
+the model consumes an image as provider-priced media tokens. All of that spend
+landed in the residual, with nothing to explain the number. **2.1.3** makes the
+plugin DETECT media and give the residual a real home - never token-estimate
+it.
+
+Detection lives in the pure `mediaOf(context)` walk (lib/v2.js, exported for
+the harness). A part counts as a media item when its `type` is `media` - the
+real `@opencode/ai` `MediaPart`, `{type:"media", media:{source:{type:"base64"|
+"bytes"|"url"|"ref"}}}` - or one of the legacy/synthetic kinds `file` /
+`image` / `audio` / `video`, or when a `url`/`uri` string carries a `data:`
+scheme (hosts that inline images in non-media parts exist in the wild), or
+when it is a tool-result `content` file item (`{type:"file"}`) -
+`toolResultChars` skips those as URI references, so their tokens are residual
+too. Bytes come from `media.source`: `base64` -> `floor(len * 3/4)` over the
+ASCII-whitespace-stripped `data`; `bytes` -> `byteLength` (or the same 3/4
+math when the JSON-encoded `data` is a base64 string); `url` / `ref` ->
+item only, 0 bytes (never fetched). Legacy `data:...;base64,` URLs use the
+same math with the header stripped, and a data URL without a base64 marker
+fails open to 0. The walk is capped (4096 items), reads only the fields it
+knows, skips malformed shapes and never throws - the hook cannot fail because
+of a poisoned message list.
+
+The counters ride the breakdown as `mediaItems` / `mediaBytes`. They are
+per-MEASUREMENT metadata, exactly like the categories they annotate:
+`writeStateFile` persists them as an OPTIONAL `media: {items, bytes}` field on
+the entry, and only when `items > 0`. The field follows the same owner as the
+numbers it describes: a breakdown that owns the categories owns the media, and
+an unmeasured same-model write that INHERITS the categories inherits the media
+with them (dropping it would drop the media row to 0 while the media-inflated
+residual stayed on screen); a model-rotation write drops it, so a borrowed
+entry never acquires foreign media. A snapshot borrowed by another instance
+carries both together via `stateEntryToBreakdown`, so the label stays honest.
+Legacy entries and media-free sessions have no `media` field at all, and every
+reader treats missing / null / malformed as "no media" (`safeMedia` - the ONE
+sanitiser for the field, items clamped to the detector cap, bytes to a sane
+magnitude).
+
+Display is one PARTITION (2.1.3 owner rework) applied everywhere: `media` is a
+TRUE 9th category and `media` + `other` split the SAME residual
+(`input - sum of the 7 text categories`). When the measurement detected media
+items, the whole residual is attributed to the `media` cell and `other` reads
+0; without detections `media` reads 0 and `other` keeps the residual
+byte-identically to the pre-2.1.3 wording. `breakdownCategories` derives the
+split for the live/derived shapes, `writeStateFile` persists both cells (the
+9-key categories object; legacy entries without the media cell read 0), and
+the B25 calibration line sums BOTH residual rows - the partition moves the
+residual between two cells without changing the total, so `table == exact`
+still holds by construction. The media NUMBER is residual-derived: it includes
+the estimation error and is never a provider-exact media figure - the
+annotation keeps saying the tokens are priced provider-side. The surfaces:
+the live breakdown log prints BOTH rows in a media session
+(`media 600 (3 items, ~1.2 MB) (= input - sum of text estimates; media tokens
+are priced provider-side)` and a plain `other 0`), the TUI sidebar renders a
+fixed `media` row plus a muted detail line and keeps the `other` row
+(`mediaRowOf` in lib/tui-data.js, recomputed inside the Solid getters so the
+annotation follows the entry on the next poll), the `/context-diff` table
+gains the `media` row plus a `media: N items` note (media is detected, not
+token-estimated), and the Desktop panel shows `Media` as a full category
+member - a bars row, a donut segment (a zero value renders no arc) and a
+legend entry that lists `Media 0`. The byte figure is omitted everywhere when
+nothing was measurable (remote URIs only), and the `~` marks it as an
+approximation.
+
+On the wire the categories carry the new `media` cell (REQUIRED - it is part
+of the fixed 9-key category object the 2.1.3 server always flattens; the
+panel coerces a missing cell to 0 at render time, so an older server's rows
+render a plain 0 media row instead of NaN) and the metadata is
+flattened to `mediaItems` / `mediaBytes`, which stay OPTIONAL RPC keys (the
+T30 three-way gate pins builder/schema/optional set). That optional rule is
+about the METADATA keys: a newer window talking to an older server must keep
+the whole ROW valid - a hard-required METADATA key would make the panel
+reject the row instead of just printing a plain 0 media row. The category
+cell itself needs no such tolerance: the render coercion covers it.
+`humanBytes` / `mediaDetail` / `mediaRow` live in lib/format.js (pure,
+dependency-free) so the GUI bundle, the TUI and the harness share one
+implementation.
+
 ## Why npm installs stay live
 
 OpenCode skips its Solid/JSX transform for any file inside a `node_modules`
@@ -325,8 +407,12 @@ answers with the root session plus every descendant; the GUI calls it through
 row KEYS are pinned (a literal list, enforced by gate T30); the output schemas
 set `additionalProperties: true` so a newer server adding a field cannot make an
 older window fail validation, and a freshly added key stays optional on the wire
-(`startedAt` and `depth` today) so a new window keeps working against an older
-server.
+(`startedAt`, `depth`, `lifetime`, `lifetimeCost`, `est` and the 2.1.3
+`mediaItems`/`mediaBytes` today) so a new window keeps working against an older
+server. The one 2.1.3 exception is the `media` CATEGORY cell: it joins the
+fixed 9-key category object (required, always flattened by a 2.1.3 server),
+and the panel coerces an absent cell to 0 at render time - the old-server
+tolerance lives in the render, not in the schema.
 
 The panel **polls** every 1.5 s (the pill every 5 s) instead of subscribing to
 events: the contract stays one method, a poll costs no provider call (the server
@@ -340,7 +426,7 @@ env override is read server-side, where `process.env` exists; the window has no
 `process`). The window splits `rows` with that cap and offers **Show N more**
 (adds one cap-sized page per click), **Show all** (an explicit huge limit) and
 **Collapse** (back to one page), so hidden rows are reachable instead of a dead
-`+N more` line. Every row already carries the eight categories, so the panel
+`+N more` line. Every row already carries the nine categories, so the panel
 renders a compact per-subagent category line and a summed `Family cats` line
 (descendants only, matching `/cx`) without touching the wire; clicking a row calls
 `ctx.tabs.open({ server, id }, { focus: true })` to show that session. The panel
@@ -407,7 +493,14 @@ tail (the `s` picker is uncapped).
 Every entry carries: `sessionID`, `parentID`, `role`, `agent`, `model`,
 `providerID`, `ctx`, `input`, `usable` (compaction ceiling), `reserve` (tokens
 reserved for compaction), `limit` (context window), `reasoning`,
-`categories{user,assistant,reasoning,toolArgs,toolOut,system,toolSchemas,other}`,
+`categories{user,assistant,reasoning,toolArgs,toolOut,system,toolSchemas,media,other}`
+(the 9 canonical cells; `media` + `other` partition the residual - see
+"The media category (2.1.3)" above; legacy entries without the `media` cell
+read 0),
+`media{items,bytes}` (2.1.3: OPTIONAL, written only when the measurement that
+owns the categories detected media parts; inherited by an unmeasured same-model
+write alongside the categories it annotates, dropped when the model rotates -
+see "The media category (2.1.3)" above),
 `source` (provenance: `context-hook` / `compaction-hook` (V2) / `transform` /
 `system-transform` (V1) / `client-context` / `snapshot` - any hook-family source
 wins, a fallback never overwrites it), `est` (B17: `true` while `ctx`/`input` are
@@ -523,7 +616,7 @@ Shape:
     "reasoning": 200,
     "categories": { "user": 3000, "assistant": 5000, "reasoning": 200,
                     "toolArgs": 900, "toolOut": 1500, "system": 800,
-                    "toolSchemas": 400, "other": 200 },
+                    "toolSchemas": 400, "media": 0, "other": 200 },
     "cacheRead": null,
     "cacheWrite": null,
     "cacheInput": null,

@@ -150,7 +150,7 @@
  */
 
 import { makeV1 } from "./lib/v1.js";
-import { handleV2Event, onV2Context, onV2Compaction, estimateBreakdownFromContext, estimateBreakdownFromClientMessages, aggregateSubagentsV2, MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_SESSIONS } from "./lib/v2.js";
+import { handleV2Event, onV2Context, onV2Compaction, estimateBreakdownFromContext, estimateBreakdownFromClientMessages, aggregateSubagentsV2, MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_SESSIONS, mediaOf } from "./lib/v2.js";
 import { breakdownCategories, computeReclaim, contentFingerprint, estimateTokens, extractToolTarget, isSafeSessionKey, safeCell, safeCategories, safeReclaim, safeSaneOrNull, safeToolOutByTool, sumCategories, toolOutEntries } from "./lib/estimate.js";
 import {
   commandContextDiff,
@@ -211,6 +211,7 @@ export {
   aggregateSubagentsV2,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_SESSIONS,
+  mediaOf,
   onV2Context,
   onV2Compaction,
   safeToolOutByTool,

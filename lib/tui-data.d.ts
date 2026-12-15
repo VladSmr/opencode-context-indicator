@@ -12,6 +12,14 @@ export interface Categories {
   toolOut?: number
   system?: number | null
   toolSchemas?: number | null
+  /**
+   * 2.1.3 owner rework: media is a TRUE 9th category. `media` and `other`
+   * partition the residual (input - sum of the text estimates): with detected
+   * media parts the whole residual is attributed to `media` and `other` is 0,
+   * otherwise `media` is 0. Legacy entries without the cell read 0. The value
+   * is residual-derived, never a provider-exact media figure.
+   */
+  media?: number
   other?: number
 }
 
@@ -96,12 +104,23 @@ export interface StateEntry {
       toolOut?: number
       system?: number | null
       toolSchemas?: number | null
+      media?: number
       other?: number
     } | null
     capturedAt: string
     /** "compaction-hook" | "event-snapshot" | "persisted-borrow" */
     source: string
   } | null
+  /**
+   * 2.1.3: media metadata ({ items, bytes }) for the residual relabel.
+   * Follows the same owner as the categories it annotates - written by
+   * writeStateFile only when the owning breakdown detected media, inherited
+   * by an unmeasured same-model write alongside the categories, dropped on a
+   * model rotation, and omitted entirely when there is none, so legacy
+   * entries and media-free sessions read identically. Readers treat a
+   * missing / null / malformed field as absent.
+   */
+  media?: { items: number; bytes: number } | null
   updatedAt?: string
 }
 
@@ -136,6 +155,31 @@ export declare const COMPACTION_DANGER_LEFT_PERCENT: number
 export declare function composerStatus(
   entry: StateEntry | null | undefined,
 ): ComposerStatus | null
+
+/**
+ * 2.1.3 owner rework: the sidebar's media category row, in one composition.
+ * The label is fixed ("media"); `value` is the `categories.media` cell (0 in
+ * media-free sessions - media and `other` partition the residual); `detail`
+ * is the muted "(n items, ~X kB)" annotation from the per-measurement media
+ * metadata (bytes omitted when 0, empty string when there is no media).
+ */
+export interface MediaRow {
+  label: string
+  value: number
+  detail: string
+}
+export declare function mediaRowOf(
+  entry: StateEntry | null | undefined,
+): MediaRow
+
+/** 2.1.3 shared media helpers (re-exported from lib/format.js). */
+export declare function humanBytes(n: unknown): string
+export declare function mediaDetail(items: unknown, bytes: unknown): string
+export declare function mediaRow(
+  items: unknown,
+  bytes: unknown,
+  cellValue: unknown,
+): MediaRow
 export declare function readSnapshot(): Record<string, StateEntry>
 export declare function collectFamily(
   snapshot: Record<string, StateEntry>,

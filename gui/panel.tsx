@@ -1,6 +1,6 @@
 // gui/panel.tsx
 //
-// The Desktop side-panel tab: the eight category rows of the TUI sidebar plus
+// The Desktop side-panel tab: the nine category rows of the TUI sidebar plus
 // the per-subagent rollup, laid out for a narrow region. This file is bundled by Vite
 // (vite.gui.config.mjs), NOT by the OpenTUI transform - it renders DOM in the
 // desktop app's window, so there is no @opentui pragma and no OpenTUI import.
@@ -16,7 +16,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
 import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
-import { fmt, splitFamily, familyTail, sumCtx, sumLifetime, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals, compactionLeftLabel } from "../lib/format.js"
+import { fmt, splitFamily, familyTail, sumCtx, sumLifetime, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals, compactionLeftLabel, mediaDetail } from "../lib/format.js"
 import { nameColorCss } from "../lib/name-color.js"
 import { categoryColorCss } from "../lib/category-color.js"
 import type { DonutItem } from "../lib/donut.js"
@@ -51,6 +51,7 @@ const CATEGORIES = [
   ["reasoning", "Reasoning"],
   ["toolArgs", "Tool args"],
   ["toolOut", "Tool output"],
+  ["media", "Media"],
   ["other", "Other"],
 ] as const
 
@@ -71,12 +72,13 @@ const CAT_HELP: Readonly<Record<string, string>> = {
   reasoning: "the model's hidden thinking",
   toolArgs: "JSON arguments sent with tool calls",
   toolOut: "what tools returned - files, command output",
-  other: "everything not classified above",
+  media: "residual attributed to detected attachments (images/files); never token-estimated provider-side",
+  other: "the residual when nothing was detected (0 when attachments were - it goes to Media then)",
 }
 
 // Short category labels for the compact lines under a subagent row and under
 // the family total - the same letters the TUI log uses (u/a/r/t). The narrow
-// side region cannot carry eight labelled rows per child.
+// side region cannot carry nine labelled rows per child.
 const CAT_SHORT = [
   ["system", "s"],
   ["toolSchemas", "ts"],
@@ -85,6 +87,7 @@ const CAT_SHORT = [
   ["reasoning", "r"],
   ["toolArgs", "t"],
   ["toolOut", "to"],
+  ["media", "m"],
   ["other", "o"],
 ] as const
 
@@ -106,7 +109,7 @@ function catParts(
   }))
 }
 
-// Raw (unformatted) category values for the donut math [B27]: all eight keys
+// Raw (unformatted) category values for the donut math [B27]: all nine keys
 // with 0 for unmeasured ones - buildDonutSegments drops them itself, so the
 // ring and the table always see the same source list.
 function donutItems(row: Partial<Record<CatKey, number>>): DonutItem[] {
@@ -176,7 +179,7 @@ function reconcileRows(
 
 // A category that measured zero costs a row and says nothing: a real panel
 // showed "Other 0 0%" under eight fixed rows. Zero rows are dropped, but the
-// full eight-row layout is kept when NOTHING is measured, so a freshly created
+// full nine-row layout is kept when NOTHING is measured, so a freshly created
 // session does not collapse into an empty block (the caller only renders this
 // when the row exists, but every category can still be 0 while `ctx` is not).
 function visibleCategories(row: DesktopRow): ReadonlyArray<Category> {
@@ -184,11 +187,33 @@ function visibleCategories(row: DesktopRow): ReadonlyArray<Category> {
   return shown.length > 0 ? shown : CATEGORIES
 }
 
+// The donut LEGEND list (2.1.3 owner rework): Media is a true 9th category,
+// so the legend lists it even at 0 ("Media 0") - the arc simply renders no
+// segment for a zero value. Every other zero category keeps the "only
+// measured rows" rule above; Media is inserted at its fixed position (before
+// Other) when the filter dropped it.
+function legendCategories(row: DesktopRow): ReadonlyArray<Category> {
+  const shown = visibleCategories(row)
+  if (shown.some(([key]) => key === "media")) return shown
+  const media = CATEGORIES.find(([key]) => key === "media")!
+  const at = shown.findIndex(([key]) => key === "other")
+  return at === -1 ? [...shown, media] : [...shown.slice(0, at), media, ...shown.slice(at)]
+}
+
 // "provider/model" for the header TOOLTIP; the visible header stays the bare
 // model id (the row has a fixed width and a long id is clipped by CSS anyway).
 function modelLabel(row: DesktopRow): string {
   const model = row.modelID || "unknown model"
   return row.providerID ? `${row.providerID}/${model}` : model
+}
+
+// The muted "(n items, ~X kB)" detail for the Media category row; empty
+// string when there is no media (the render sites hide it entirely then).
+// The fields are optional on the wire (an older server does not emit them),
+// so the reads default to 0 - `undefined > 0` would be false-falsy NaN
+// territory.
+function residualMediaDetail(row: DesktopRow): string {
+  return mediaDetail(row.mediaItems ?? 0, row.mediaBytes ?? 0)
 }
 
 // Date + time for the measurement/start/last labels: a HH:MM:SS alone cannot
@@ -293,6 +318,13 @@ const styles = {
     opacity: "0.72",
     overflow: "hidden",
     "text-overflow": "ellipsis",
+    "white-space": "nowrap",
+  },
+  // 2.1.3: the muted "(n items, ~X kB)" suffix on the relabeled residual row.
+  mediaDetail: {
+    "font-size": "10px",
+    opacity: "0.6",
+    "font-weight": "400",
     "white-space": "nowrap",
   },
   value: {
@@ -956,7 +988,7 @@ export function ContextPanel(props: { session: MountedSession }) {
   const tail = createMemo(() => familyTail(list().hidden, familyTotal()))
 
   // Whole family's category sum, the same "family cats" line the TUI log prints:
-  // DESCENDANTS only (the root's own categories are already the eight rows
+  // DESCENDANTS only (the root's own categories are already the nine rows
   // above). rows() holds every measured member (the display cap only trims the
   // list), so the sum covers every descendant.
   const familyCatParts = createMemo(() => {
@@ -968,6 +1000,7 @@ export function ContextPanel(props: { session: MountedSession }) {
       reasoning: 0,
       toolArgs: 0,
       toolOut: 0,
+      media: 0,
       other: 0,
     }
     for (const row of rows().slice(1)) {
@@ -1123,7 +1156,7 @@ export function ContextPanel(props: { session: MountedSession }) {
                     }
                   />
                   <div style={styles.donutLegend}>
-                    <For each={visibleCategories(row())}>
+                    <For each={legendCategories(row())}>
                       {(category) => (
                         <div style={styles.legendRow}>
                           <span
@@ -1132,12 +1165,16 @@ export function ContextPanel(props: { session: MountedSession }) {
                           />
                           <span
                             style={{ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
-                            title={category[1]}
+                            title={
+                              category[0] === "media" && residualMediaDetail(row()) !== ""
+                                ? `${category[1]} ${residualMediaDetail(row())}`
+                                : category[1]
+                            }
                           >
                             {category[1]}
                           </span>
                           <span style={styles.value}>{fmt(row()[category[0]])}</span>
-                          <span style={styles.legendShare}>{percent(row()[category[0]], row().ctx)}</span>
+                          <span style={styles.legendShare}>{percent(row()[category[0]] ?? 0, row().ctx)}</span>
                         </div>
                       )}
                     </For>
@@ -1150,20 +1187,32 @@ export function ContextPanel(props: { session: MountedSession }) {
                     {(category) => (
                       <div style={styles.row}>
                         {/* The colored label carries the category identity at full opacity - a tint under dim alpha was the exact contrast bug the review caught in the name colors, not repeated here. */}
-                        <span style={{ ...styles.label, opacity: 1, color: categoryColorCss(category[0]) }}>{category[1]}</span>
+                        <span style={{ ...styles.label, opacity: 1, color: categoryColorCss(category[0]) }}>
+                          {category[1]}
+                          {/* 2.1.3: the muted media detail on the Media row only. */}
+                          <Show when={category[0] === "media" && residualMediaDetail(row()) !== ""}>
+                            <span
+                              style={styles.mediaDetail}
+                              title="Media detected in the measured payload (items + bytes). The media number is the residual attributed to those parts - media tokens themselves are priced provider-side, never re-estimated."
+                            >
+                              {" "}
+                              {residualMediaDetail(row())}
+                            </span>
+                          </Show>
+                        </span>
                         <span style={styles.value}>{fmt(row()[category[0]])}</span>
                         <span style={styles.track}>
                           <span
                             style={{
                               ...styles.fill,
                               display: "block",
-                              width: barWidth(row()[category[0]]),
+                              width: barWidth(row()[category[0]] ?? 0),
                               background: categoryColorCss(category[0]),
                             }}
                           />
                         </span>
                         <span style={styles.share}>
-                          {percent(row()[category[0]], row().ctx)}
+                          {percent(row()[category[0]] ?? 0, row().ctx)}
                         </span>
                       </div>
                     )}

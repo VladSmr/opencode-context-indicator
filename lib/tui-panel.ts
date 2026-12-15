@@ -152,12 +152,13 @@ const PRE_CAT_ORDER = [
   ["reasoning", "r"],
   ["toolArgs", "t"],
   ["toolOut", "to"],
+  ["media", "m"],
   ["other", "o"],
 ] as const
 
 // The panel stays readable down to ~57 columns (the width budget in
 // tui-data.js), so the line shows the TOP categories by size instead of all
-// eight: items are appended largest-first (ties keep PRE_CAT_ORDER order) while
+// nine: items are appended largest-first (ties keep PRE_CAT_ORDER order) while
 // the line fits the budget, and a "+K" tail says how many smaller categories
 // were elided - the elided tail is exactly what mattered least after a
 // compaction. Pure string math, so a unit check can pin the width.

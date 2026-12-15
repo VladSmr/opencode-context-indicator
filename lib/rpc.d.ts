@@ -42,7 +42,22 @@ export interface DesktopRow {
   readonly toolOut: number
   readonly system: number
   readonly toolSchemas: number
+  /**
+   * 2.1.3 owner rework: media is a TRUE 9th category. `media` and `other`
+   * partition the residual: with detected media parts the whole residual sits
+   * in `media` and `other` is 0, otherwise `media` is 0. An older server that
+   * does not emit the cell flattens to 0.
+   */
+  readonly media: number
   readonly other: number
+  /**
+   * Media metadata behind the media category (2.1.3): media items and bytes
+   * detected in the measured payload. Optional on the wire (an older server
+   * does not emit them); absent/0 both mean "no media" - the media row reads
+   * a plain 0.
+   */
+  readonly mediaItems?: number
+  readonly mediaBytes?: number
   /** "live" | "snapshot" | "client-context" | "no-data" (or an engine tag). */
   readonly source: string
   /** ISO timestamp of the measurement; "" when unknown. */
