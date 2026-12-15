@@ -24,6 +24,14 @@ matrix; everything below concerns the V2 path unless stated otherwise.
   (the partition sums back to the one residual), and legacy state entries
   without the media cell read 0.
 
+- **Same-millisecond FINAL notes no longer collapse (2.1.3).** The log
+  merge dedups summary blocks by whole-block identity - the timestamped
+  header is the identity - so two re-armed run ends of one session stamped
+  in the same millisecond (fast machine, throttled state write between
+  them) dropped the second note silently. `pushFinalSummary` now stamps
+  monotonic per process, so the second note advances by 1 ms and every
+  re-armed run keeps its own FINAL summary.
+
 ## 2.1.2 - 2026-12-14
 
 - **The Desktop usage pill can be toggled (issue #1).** A + menu item

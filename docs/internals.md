@@ -258,6 +258,17 @@ persist) and expires with the window, so an idle mark older than 60 s still
 persists. The mark gates only the write — the idle cache sweep below it runs on
 EVERY `session.idle` regardless of the dedup gate.
 
+Two re-armed run ends can also land in the SAME millisecond (a fast machine
+plus the throttled state write between them). The log merge dedups summary
+blocks by whole-block identity - the timestamped header IS the identity - so
+byte-identical same-ms FINAL notes used to collapse and silently drop the
+second run's summary (the intermittent T91/T92 flake). Since 2.1.3
+`pushFinalSummary` stamps strictly monotonic per process: a note stamped at
+or before the previous one advances by 1 ms, so distinct notes of one process
+never collide (the cross-instance same-millisecond case remains an accepted
+residual, not a regression), and cross-instance same-event duplicates stay
+rejected by the on-disk claimOnce (T111 pins this at the log layer).
+
 The idle sweep itself (clearing the per-session `lastKnown*` /
 attribution / totals caches for the session and its descendants) is
 background-aware since 2.1.1 (B10): the idle payload may name the subagents

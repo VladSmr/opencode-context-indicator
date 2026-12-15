@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T110, T57l, T80a-b, T85b (223 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T111, T57l, T80a-b, T85b (224 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -521,6 +521,10 @@ process.env.OPENCODE_CONTEXT_INDICATOR_LOG_FILE = join(tmpdir(), "oci-prepublish
 // And the cross-instance dedup markers: claimOnce writes tiny marker files with
 // a 24h TTL, so without this the harness would leave them in the user's dir.
 process.env.OPENCODE_CONTEXT_INDICATOR_DEDUP_DIR = join(tmpdir(), "oci-prepublish-dedup");
+// The exit handler below wipes this directory, but a KILLED run (Ctrl-C)
+// leaves its markers behind; stale fixed-key markers (T50, T89-T101, T111)
+// would then suppress the next run's pushes. Wipe at startup as well.
+rmSync(join(tmpdir(), "oci-prepublish-dedup"), { recursive: true, force: true });
 // The limits path now also honours the user's configured `compaction.buffer`.
 // Point the global lookup at an empty throwaway tree BEFORE importing index.js
 // so a developer's own config can never change the expected 15% reserves
@@ -7891,8 +7895,50 @@ check("T110 breakdownCategories partition + sumCategories counts the residual on
   assert(mod.sumCategories(legacy) === 1000, "legacy sum unchanged");
 });
 
+// T111 (2.1.3) - two FINAL notes stamped inside the SAME ISO millisecond
+// must both land. The log merge (writeLog) dedups blocks by WHOLE-BLOCK
+// identity - the timestamped header IS the identity - so byte-identical
+// same-ms notes collapsed and silently dropped the second run's summary.
+// That was the intermittent T91/T92 failure ("the re-armed run-end must
+// persist again"): a fast machine plus the throttled state write between
+// two re-armed run ends can stamp both headers in one millisecond.
+// pushFinalSummary now stamps monotonic per process, so the second note
+// advances by 1 ms and both persist. Direct log-layer pin: no event
+// plumbing, no timing luck.
+const stateModT111 = await import(pathToFileURL(join(repoRoot, "lib", "state.js")).href);
+check("T111 pushFinalSummary: same-millisecond FINAL notes both land", () => {
+  const sid = "ses_STAMP";
+  const notes = () => {
+    try {
+      return (
+        readFileSync(process.env.OPENCODE_CONTEXT_INDICATOR_LOG_FILE, "utf8")
+          .split(`FINAL session=${sid}`).length - 1
+      );
+    } catch {
+      return 0; // the log may not exist yet - absence means zero notes
+    }
+  };
+  const before = notes();
+  const ms = Date.now();
+  const note = [
+    `[${new Date(ms).toISOString()}] FINAL session=${sid}`,
+    "  in=1.0k exact=1.0k (ok)",
+  ];
+  // Distinct claim keys (two real run-end events), byte-identical blocks
+  // (same session, same counters, same millisecond): exactly what two
+  // re-armed run ends produce on a fast machine. The second note must be
+  // stamped +1 ms by pushFinalSummary, not dropped by the merge.
+  stateModT111.pushFinalSummary(`stamp:${sid}:a`, note);
+  stateModT111.pushFinalSummary(`stamp:${sid}:b`, note);
+  const after = notes();
+  assert(
+    after === before + 2,
+    `two same-ms FINAL notes must both persist, got ${after - before}`,
+  );
+});
+
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T110, T57l, T80a, T80b, T85b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T111, T57l, T80a, T80b, T85b)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
