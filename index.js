@@ -41,7 +41,7 @@
  *     categories: user / assistant / reasoning / tool(args only) / system
  *       prompt / tool schemas / other(= input - sum of estimates) + subagents.
  *
- *   V2 sources (verified against @opencode/plugin 2.4.3 / @opencode/schema):
+ *   V2 sources (verified against @opencode/plugin 2.6.1 / @opencode/schema):
  *     - ctx.session.hook("context", cb)
  *         SessionContext = { sessionID, model: {providerID,id,variant?},
  *           system: SystemPart[] (mut), messages: Message[] (mut),
@@ -150,7 +150,7 @@
  */
 
 import { makeV1 } from "./lib/v1.js";
-import { handleV2Event, onV2Context, onV2Compaction, estimateBreakdownFromContext, estimateBreakdownFromClientMessages, aggregateSubagentsV2, MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_SESSIONS, mediaOf } from "./lib/v2.js";
+import { handleV2Event, onV2Context, onV2Compaction, onV2ExperimentalStep, estimateBreakdownFromContext, estimateBreakdownFromClientMessages, aggregateSubagentsV2, MAX_SUBAGENT_DEPTH, MAX_SUBAGENT_SESSIONS, mediaOf } from "./lib/v2.js";
 import { breakdownCategories, computeReclaim, contentFingerprint, estimateTokens, extractToolTarget, isSafeSessionKey, safeCell, safeCategories, safeReclaim, safeSaneOrNull, safeToolOutByTool, sumCategories, toolOutEntries } from "./lib/estimate.js";
 import {
   commandContextDiff,
@@ -214,6 +214,7 @@ export {
   mediaOf,
   onV2Context,
   onV2Compaction,
+  onV2ExperimentalStep,
   safeToolOutByTool,
   toolOutEntries,
   sumCategories,
@@ -271,6 +272,22 @@ export default {
       );
     } catch (err) {
       logErr("v2 compaction hook registration failed", err);
+    }
+
+    // OI-3 (host 2.6.0): "experimental.step" fires before every model step;
+    // the first step of a new user turn drops the in-memory prompt-cache trio
+    // (see onV2ExperimentalStep). DEFENSIVE: older hosts (pre-2.6.0) do not
+    // know the name - they ACCEPT the registration and simply never fire the
+    // callback, so the hook stays silently inert there (no behavior change).
+    // The try/catch remains a cheap guard for hosts that REJECT unknown
+    // names: such a failure is logged once and setup continues exactly as
+    // before (every other hook below is still registered; nothing changes).
+    try {
+      registrations.push(
+        await ctx.session.hook("experimental.step", (step) => onV2ExperimentalStep(step, ctx)),
+      );
+    } catch (err) {
+      logErr("v2 experimental.step hook registration failed", err);
     }
 
     // The model registry is captured asynchronously through ensureModelLimits

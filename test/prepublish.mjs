@@ -7,7 +7,7 @@
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T111, T57l, T80a-b, T85b (224 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T116, T57l, T80a-b, T85b (231 checks) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -7937,8 +7937,369 @@ check("T111 pushFinalSummary: same-millisecond FINAL notes both land", () => {
   );
 });
 
+// T112a/b (2.1.4, OI-3) - the "experimental.step" turn-boundary handler. The
+// hook (host 2.6.0, SessionStep { sessionID, first, messages }) fires before
+// EVERY model step; only first=true (the first step of a new user turn) acts:
+// it drops the in-memory prompt-cache TRIO (read/write/anchor - they move
+// together) for the session so the live surfaces immediately stop pairing the
+// fresh prompt with the PREVIOUS turn's cache figures. Deleting the anchor
+// alone would leave the old read/write in place and let the next write path
+// re-anchor them to the new prompt (see T116). lastKnownInputCache (the input
+// display) must survive - it is meant to persist until the new measurement
+// replaces it. Both tests drive the exported handler directly with wire-shaped
+// steps (no host, no events).
+const v2ModT112 = await import(pathToFileURL(join(repoRoot, "lib", "v2.js")).href);
+const cacheModT112 = await import(pathToFileURL(join(repoRoot, "lib", "cache.js")).href);
+const T112_SID = "ses_T112";
+check("T112a onV2ExperimentalStep: first=true clears the WHOLE cache trio, keeps the input display", () => {
+  // Seed the trio the way the step.ended ingestion leaves it after a turn
+  // that reported cache figures: pair + its full-prompt anchor + the display
+  // input (the anchor equals the display input while they describe one
+  // request - exactly the state a turn boundary interrupts).
+  cacheModT112.lastKnownCacheReadCache.set(T112_SID, 600);
+  cacheModT112.lastKnownCacheWriteCache.set(T112_SID, 200);
+  cacheModT112.lastKnownCacheInputCache.set(T112_SID, 1800);
+  cacheModT112.lastKnownInputCache.set(T112_SID, 1800);
+  v2ModT112.onV2ExperimentalStep(
+    { sessionID: T112_SID, first: true, messages: [{ text: "fresh prompt" }] },
+    null,
+  );
+  assert(
+    cacheModT112.lastKnownCacheInput(T112_SID) === null,
+    `the pair anchor must be gone at the turn boundary, got ${cacheModT112.lastKnownCacheInput(T112_SID)}`,
+  );
+  assert(
+    cacheModT112.lastKnownCacheInputCache.has(T112_SID) === false,
+    "the pair slot itself must be deleted, not just nulled",
+  );
+  // The read/write figures move WITH the anchor: leaving them behind would
+  // let a later write see an "own pair" and re-anchor it to the new prompt.
+  assert(
+    cacheModT112.lastKnownCacheRead(T112_SID) === null &&
+      cacheModT112.lastKnownCacheWrite(T112_SID) === null,
+    "read/write must go with the anchor (whole trio), got " +
+      `${cacheModT112.lastKnownCacheRead(T112_SID)}/${cacheModT112.lastKnownCacheWrite(T112_SID)}`,
+  );
+  assert(
+    cacheModT112.lastKnownInput(T112_SID) === 1800,
+    `the last-known input display must survive the boundary, got ${cacheModT112.lastKnownInput(T112_SID)}`,
+  );
+});
+check("T112b onV2ExperimentalStep: first=false (later step / post-compaction refire) is a no-op", () => {
+  cacheModT112.lastKnownCacheReadCache.set(T112_SID, 600);
+  cacheModT112.lastKnownCacheWriteCache.set(T112_SID, 200);
+  cacheModT112.lastKnownCacheInputCache.set(T112_SID, 1800);
+  cacheModT112.lastKnownInputCache.set(T112_SID, 1800);
+  v2ModT112.onV2ExperimentalStep({ sessionID: T112_SID, first: false, messages: [] }, null);
+  assert(
+    cacheModT112.lastKnownCacheInput(T112_SID) === 1800,
+    "the pair must survive a non-first step (step.ended owns the slot after it)",
+  );
+  assert(
+    cacheModT112.lastKnownCacheRead(T112_SID) === 600 &&
+      cacheModT112.lastKnownCacheWrite(T112_SID) === 200,
+    "a non-first step leaves the whole trio alone",
+  );
+  assert(cacheModT112.lastKnownInput(T112_SID) === 1800, "the input display is untouched too");
+  // A missing/foreign payload shape must not throw and must not touch the map.
+  v2ModT112.onV2ExperimentalStep(null, null);
+  v2ModT112.onV2ExperimentalStep({ sessionID: T112_SID }, null);
+  assert(cacheModT112.lastKnownCacheInput(T112_SID) === 1800, "junk steps change nothing");
+});
+
+// T112c (2.1.4, OI-3) - the registration is DEFENSIVE. Verified against the
+// host sources (packages/core/src/plugin/hooks.ts, 2.5.1 == 2.6.0): register()
+// does NOT validate hook names - a pre-2.6.0 host ACCEPTS the registration
+// and the callback simply never fires (silently inert, no behavior change).
+// What must still hold is the rejecting-host path: a host that THROWS for the
+// unknown name must not break setup() - the failure is logged ONCE through
+// logErr and setup continues exactly as before (the other hooks registered,
+// the event stream started, the dispose returned). Drives the real setup()
+// against a stub context whose session.hook rejects only for
+// "experimental.step".
+{
+  const setupHooksT112 = [];
+  let subscribedT112 = false;
+  const setupCtxT112 = {
+    session: {
+      hook: async (name) => {
+        if (name === "experimental.step") {
+          throw new Error("unknown hook: experimental.step");
+        }
+        setupHooksT112.push(name);
+        return { dispose() {} };
+      },
+    },
+    // Ends immediately: setup() starts the stream and this proves it got that
+    // far (the registration failure must not stop the setup sequence).
+    event: {
+      subscribe: async function* () {
+        subscribedT112 = true;
+      },
+    },
+    // Keeps the fire-and-forget limits prefetch quiet (it resolves instead of
+    // rejecting into logErr after this test's console capture closed).
+    model: { list: async () => ({ data: [] }) },
+  };
+  const errsT112 = [];
+  const oeT112 = console.error;
+  console.error = (...a) => errsT112.push(a.map(String).join(" "));
+  let disposeT112 = null;
+  let setupThrewT112 = null;
+  try {
+    disposeT112 = await mod.default.setup(setupCtxT112);
+  } catch (err) {
+    setupThrewT112 = err;
+  } finally {
+    console.error = oeT112;
+  }
+  // The event-stream IIFE starts on a microtask; let it run so `subscribed`
+  // reflects the completed setup sequence.
+  await new Promise((resolve) => setImmediate(resolve));
+  check("T112c setup survives a host that rejects experimental.step (other hooks still registered)", () => {
+    assert(setupThrewT112 == null, `setup must not throw: ${setupThrewT112}`);
+    assert(
+      setupHooksT112.join(",") === "context,compaction",
+      `the regular hooks must still register, got [${setupHooksT112.join(", ")}]`,
+    );
+    assert(subscribedT112, "setup must continue past the failed registration to the event stream");
+    assert(typeof disposeT112 === "function", "setup must still return its dispose");
+    const stepErrs = errsT112.filter((l) => l.includes("experimental.step"));
+    assert(
+      stepErrs.length === 1,
+      `the registration failure must log exactly once via logErr, got ${stepErrs.length}: ${JSON.stringify(errsT112)}`,
+    );
+    disposeT112?.();
+  });
+}
+
+// T113/T114/T115 (2.1.4, XS-1, upstream request #58024) - the cross-session
+// aggregate behind the Desktop panel's "All sessions" line. Pure function over
+// the state.json entry list: the same phantom filter the family walk uses,
+// the persisted pair anchors only when they are valid, and null (not 0) for
+// every figure that cannot be computed honestly.
+const dmModT113 = await import(pathToFileURL(join(repoRoot, "lib", "desktop.js")).href);
+const rpcModT113 = await import(pathToFileURL(join(repoRoot, "lib", "rpc.js")).href);
+const T113_ENTRY = (over) => ({
+  sessionID: "ses_XS",
+  parentID: null,
+  input: 1000,
+  ctx: 1200,
+  categories: { user: 400, assistant: 300, reasoning: 0, toolArgs: 0, toolOut: 0, system: 200, toolSchemas: 100, media: 0, other: 0 },
+  ...over,
+});
+check("T113 computeCrossSessionStats: phantom filter, distinct sessions, input sums", () => {
+  const stats = dmModT113.computeCrossSessionStats([
+    // Two measured sessions of one project + one phantom (all-zero) + junk.
+    T113_ENTRY({ sessionID: "ses_A" }),
+    T113_ENTRY({ sessionID: "ses_B", input: 500, ctx: 600 }),
+    // Phantom: no categories, no ctx, no input (the isEmptyStateEntry triple).
+    T113_ENTRY({ sessionID: "ses_PHANTOM", input: 0, ctx: 0, categories: {} }),
+    // A session that only ever reported a lifetime total is NOT a phantom,
+    // but it adds no input (input 0).
+    T113_ENTRY({ sessionID: "ses_LIFETIME", input: 0, ctx: 0, categories: {}, lifetimeTokens: 77 }),
+    null,
+    "junk",
+  ]);
+  assert(stats.sessions === 3, `3 distinct measured sessions, got ${stats.sessions}`);
+  assert(stats.inputTokens === 1500, `input sums over non-phantom entries, got ${stats.inputTokens}`);
+  // The empty list and non-list inputs are safe: nothing measured -> zero
+  // sessions, and every optional figure stays null (never a fabricated 0).
+  const empty = dmModT113.computeCrossSessionStats([]);
+  assert(
+    empty.sessions === 0 && empty.inputTokens === 0 && empty.cacheInputTokens === null &&
+      empty.hitRate === null && empty.lifetimeTokens === null,
+    `empty snapshot: ${JSON.stringify(empty)}`,
+  );
+});
+check("T114 computeCrossSessionStats: pair validity gates cacheInputTokens/hitRate", () => {
+  // A MIXED population: one valid pair (anchor <= input), one invalid
+  // (anchor > input: a legacy or hand-edited entry), one without any anchor
+  // (pre-2.0.6 shape), one with a junk anchor and one with a negative input
+  // (state.json is untrusted - the sumCtx stance: garbage must not poison
+  // the sums or the rate).
+  const stats = dmModT113.computeCrossSessionStats([
+    T113_ENTRY({ sessionID: "ses_OK", input: 1000, cacheInput: 900 }),
+    T113_ENTRY({ sessionID: "ses_OVER", input: 500, cacheInput: 900 }),
+    T113_ENTRY({ sessionID: "ses_LEGACY", input: 700 }),
+    T113_ENTRY({ sessionID: "ses_NAN", input: 300, cacheInput: "junk" }),
+    T113_ENTRY({ sessionID: "ses_NEG", input: -400, ctx: 10, categories: { other: 10 }, cacheInput: -300 }),
+  ]);
+  assert(stats.cacheInputTokens === 900, `only the valid anchor sums, got ${stats.cacheInputTokens}`);
+  assert(
+    stats.inputTokens === 2500,
+    `unpaired sessions still count into inputTokens, got ${stats.inputTokens}`,
+  );
+  assert(
+    stats.hitRate != null && Math.abs(stats.hitRate - 900 / 1000) < 1e-12,
+    `hit rate denominator = prompts of the PAIR-VALID sessions only (the panel promises "across sessions with a reported cache pair"), got ${stats.hitRate}`,
+  );
+  // No valid pair at all -> both figures null (rendered "hit n/a", never 0%).
+  const noPair = dmModT113.computeCrossSessionStats([
+    T113_ENTRY({ sessionID: "ses_LEGACY", input: 700 }),
+    T113_ENTRY({ sessionID: "ses_OVER", input: 500, cacheInput: 900 }),
+  ]);
+  assert(
+    noPair.cacheInputTokens === null && noPair.hitRate === null,
+    `no valid pair -> null/null, got ${JSON.stringify(noPair)}`,
+  );
+  // Zero input with a valid pair cannot form a rate either (nothing measured).
+  const zeroInput = dmModT113.computeCrossSessionStats([
+    T113_ENTRY({ sessionID: "ses_ZERO", input: 0, ctx: 5, categories: { other: 5 }, cacheInput: 0 }),
+  ]);
+  assert(
+    zeroInput.cacheInputTokens === 0 && zeroInput.hitRate === null,
+    `0/0 is not a rate, got ${JSON.stringify(zeroInput)}`,
+  );
+});
+check("T115 computeCrossSessionStats: lifetime null when unreported, summed when reported", () => {
+  // No entry reports a lifetime -> null (the panel renders "not reported").
+  const none = dmModT113.computeCrossSessionStats([T113_ENTRY({}), T113_ENTRY({ sessionID: "ses_B" })]);
+  assert(none.lifetimeTokens === null, `unreported lifetime must be null, got ${none.lifetimeTokens}`);
+  // Reported values sum; a garbage/negative figure is ignored, and a phantom
+  // entry never contributes (a phantom has no lifetime by definition - a
+  // lifetime-only entry is a measurement, see isEmptyStateEntry).
+  const some = dmModT113.computeCrossSessionStats([
+    T113_ENTRY({ sessionID: "ses_A", lifetimeTokens: 1200 }),
+    T113_ENTRY({ sessionID: "ses_B", lifetimeTokens: 80 }),
+    T113_ENTRY({ sessionID: "ses_C", lifetimeTokens: -5 }),
+    T113_ENTRY({ sessionID: "ses_D", lifetimeTokens: "junk" }),
+    T113_ENTRY({ sessionID: "ses_PHANTOM", input: 0, ctx: 0, categories: {} }),
+  ]);
+  assert(some.lifetimeTokens === 1280, `reported lifetimes sum, got ${some.lifetimeTokens}`);
+  // A lifetime-only session IS measured (it counts as a session) and its
+  // total is the only honest figure - it must surface, not be dropped.
+  const lifetimeOnly = dmModT113.computeCrossSessionStats([
+    T113_ENTRY({ sessionID: "ses_LIFETIME", input: 0, ctx: 0, categories: {}, lifetimeTokens: 77 }),
+  ]);
+  assert(
+    lifetimeOnly.sessions === 1 && lifetimeOnly.lifetimeTokens === 77 &&
+      lifetimeOnly.inputTokens === 0,
+    `a lifetime-only session is measured, got ${JSON.stringify(lifetimeOnly)}`,
+  );
+  // The additive RPC contract: cross is optional on the wire (an older server
+  // does not emit it) and only the always-computable fields are required.
+  const out = rpcModT113.DesktopContextRpc.methods.family.output;
+  assert(
+    out.properties.cross && out.properties.cross.type === "object",
+    "the family output schema must carry the cross aggregate",
+  );
+  assert(
+    !out.required.includes("cross"),
+    "cross must stay optional on the wire (older GUI bundles keep working)",
+  );
+  assert(
+    out.properties.cross.required.join(",") === "sessions,inputTokens",
+    `only sessions/inputTokens are required inside cross, got [${out.properties.cross.required.join(",")}]`,
+  );
+  // The file's forward-compat policy (docs/internals.md): output schemas keep
+  // additionalProperties TRUE at every level, so a newer server cannot fail
+  // an older window's validation by adding a field.
+  assert(
+    out.properties.cross.additionalProperties === true,
+    `cross must tolerate extra fields from a newer server, got ${out.properties.cross.additionalProperties}`,
+  );
+});
+
+// T116 (2.1.4 fix-round, OI-3) - the turn boundary must invalidate the WHOLE
+// cache trio, not only the anchor. Regression chain: turn N reports cache
+// (trio filled, persisted with its own anchor) -> the boundary fires ->
+// the first step of turn N+1 reports NO cache (the step.ended ingestion
+// leaves read/write untouched) -> the throttled live-write and the run-end
+// write read the maps exactly as the code does below. With only the anchor
+// deleted, the write path would carry the OLD read/write with cacheInput=null,
+// state.js would see ownPair===true and anchor cacheInput to the NEW full
+// prompt - a "valid" pair of old figures against a different request, and
+// every hit-rate surface (TUI panel, Desktop rows, /context-diff,
+// cross.hitRate) would print a percentage from the wrong turn. With the trio
+// gone, ownPair===false and the write inherits the previous trio with its own
+// anchor (n/a semantics). Driven through the exported helpers: the real
+// handleV2Event step.ended pipeline for both turns and the real boundary
+// handler; the final write replicates the v2 write path's map reads.
+const T116_SID = "ses_T116";
+const t116Ctx = {}; // step.ended needs no host surface (limits/breakdown are fault-tolerant)
+// Turn N: a step that REPORTED cache - the trio is stored and the throttled
+// write persists it with its own anchor (first write for this sid: no throttle).
+await mod.handleV2Event(t116Ctx, {
+  type: "session.step.ended",
+  data: {
+    sessionID: T116_SID,
+    model: { id: "model-alpha", providerID: "test-provider" },
+    tokens: { input: 1500, output: 300, cache: { read: 600, write: 200 } },
+  },
+});
+const turnNT116 = read().ses_T116;
+const T116_ANCHOR = turnNT116.cacheInput;
+// The turn boundary (the real handler).
+v2ModT112.onV2ExperimentalStep({ sessionID: T116_SID, first: true }, null);
+// Turn N+1, first step: the provider stays SILENT about the cache.
+await mod.handleV2Event(t116Ctx, {
+  type: "session.step.ended",
+  data: { sessionID: T116_SID, tokens: { input: 2000, output: 100 } },
+});
+// The write replica: the SAME map reads the v2 write path performs
+// (throttled live-write lib/v2.js and the run-end write) - via the lib/cache.js
+// accessors (index.js re-exports the cache trio; input/ctx live only here).
+mod.writeStateFile(
+  T116_SID,
+  "model-alpha",
+  "test-provider",
+  cacheModT112.lastKnownInput(T116_SID),
+  cacheModT112.lastKnownCtx(T116_SID),
+  0,
+  {
+    cacheRead: cacheModT112.lastKnownCacheRead(T116_SID),
+    cacheWrite: cacheModT112.lastKnownCacheWrite(T116_SID),
+    cacheInput: cacheModT112.lastKnownCacheInput(T116_SID),
+  },
+);
+check("T116 boundary -> silent step.ended -> writeStateFile: entry.cacheInput stays the PREVIOUS anchor (not the new input)", () => {
+  // Precondition: turn N persisted the measured pair anchored to its own
+  // full prompt (the state a turn boundary interrupts).
+  assert(
+    turnNT116.cacheRead === 600 && turnNT116.cacheWrite === 200 &&
+      T116_ANCHOR === turnNT116.input,
+    `turn N must persist its trio with its own anchor, got ${JSON.stringify(turnNT116)}`,
+  );
+  // After the boundary + the silent step, the maps hold NOTHING for the
+  // session - the whole trio went with the anchor.
+  assert(
+    cacheModT112.lastKnownCacheRead(T116_SID) === null &&
+      cacheModT112.lastKnownCacheWrite(T116_SID) === null &&
+      cacheModT112.lastKnownCacheInput(T116_SID) === null,
+    "the boundary must leave no read/write/anchor behind (trio, not the anchor alone)",
+  );
+  // ownPair===false -> the write inherits the persisted previous trio with
+  // its own anchor instead of fabricating a pair against the new prompt.
+  const e = read().ses_T116;
+  assert(
+    e.cacheRead === 600 && e.cacheWrite === 200,
+    `the previous pair figures must be inherited, got ${e.cacheRead}/${e.cacheWrite}`,
+  );
+  assert(
+    e.cacheInput === T116_ANCHOR,
+    `cacheInput must stay the PREVIOUS anchor (${T116_ANCHOR}), got ${e.cacheInput}`,
+  );
+  assert(
+    e.input === 2000 && e.cacheInput !== e.input,
+    `the new prompt (2000) must NOT be anchored to the old pair, got input=${e.input} cacheInput=${e.cacheInput}`,
+  );
+  // Control pin (the state-layer contract the bug exploited): a leftover
+  // read/write WOULD be re-anchored to the new prompt - proving this chain
+  // catches exactly the bug the trio deletion removes.
+  mod.writeStateFile("ses_T116BG", "model-alpha", "test-provider", 2000, 2000, 0, {
+    cacheRead: 600,
+    cacheWrite: 200,
+    cacheInput: null,
+  });
+  assert(
+    read().ses_T116BG.cacheInput === 2000,
+    `control: an own read/write re-anchors cacheInput to the new prompt, got ${read().ses_T116BG.cacheInput}`,
+  );
+});
+
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T111, T57l, T80a, T80b, T85b)`);
+pass(`all ${ranChecks} unit checks passed (T1-T111, T57l, T80a, T80b, T85b, T112a-c, T113-T116)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -8687,11 +9048,141 @@ console.log("\n(h) Desktop GUI runtime smoke...");
     fail(`the restarted window must still open the panel via the + menu: ${JSON.stringify(opensRestart)}`);
   }
 
+  // --- deferred store write (2.1.4, Round 17c follow-up) -------------------
+  // The toggle's contract: the next visibility is COMPUTED from the starting
+  // store value and passed to applyPillVisibility explicitly, because the host
+  // does NOT guarantee that store.update() applies synchronously. Every stub
+  // above writes synchronously, so this hazard is unproven so far. This
+  // scenario DEFERS the write to a microtask, fires the toggle twice within
+  // the same tick (both runs necessarily read the SAME starting value and
+  // compute the same next), then flushes:
+  //   (a) both queued mutations must apply in call order - the store's final
+  //       visible value equals the second computed next;
+  //   (b) applyPillVisibility must have received the computed nexts [false,
+  //       false] (derived from the starting visible=true), NOT a read-back of
+  //       the (still stale) store: the first false stops the setup-started
+  //       poll, the second is a no-op, and NO new poll may start.
+  const deferredStore = (() => {
+    let current = { visible: true };
+    const queue = [];
+    let applied = 0;
+    return {
+      get value() {
+        return current;
+      },
+      ready: () => true,
+      set: (next) => {
+        current = next;
+      },
+      // The host contract does not promise synchronicity: the mutation is
+      // queued and applied to a copy of the CURRENT value in a microtask -
+      // exactly the shape the toggle must survive.
+      update: (mutate) => {
+        queue.push(mutate);
+        queueMicrotask(() => {
+          const next = queue.shift();
+          if (!next) return;
+          const draft = { ...current };
+          next(draft);
+          current = draft;
+          applied++;
+        });
+      },
+      appliedCount: () => applied,
+    };
+  })();
+  const addsDeferred = [];
+  const ctxDeferred = {
+    id: "window-smoke-deferred",
+    stores: { pill: deferredStore },
+    add: (kind, factory) =>
+      addsDeferred.push({
+        kind,
+        factory,
+        // Same eager first run as the stubs above.
+        item: typeof factory === "function" ? factory() : factory,
+      }),
+    layout: { open: () => {} },
+    sessions: { current: () => ({ id: "ses_smoke" }) },
+    client: { rpc: () => ({ family: async () => ({ rows: fakeRows }) }) },
+  };
+  // setup() starts the poll from the stored visible=true state.
+  const timersBeforeDeferredSetup = timers.length;
+  const clearedBeforeDeferred = cleared.length;
+  try {
+    plugin.setup(ctxDeferred);
+  } catch (err) {
+    fail(`setup() (deferred store) threw: ${err && err.message ? err.message : err}`);
+  }
+  if (timers.length !== timersBeforeDeferredSetup + 1) {
+    fail(`the deferred-store window must start its poll from visible=true (timers=${timers.length})`);
+  }
+  const timersBeforeDeferred = timers.length;
+  const deferredToggleItem = addsDeferred
+    .map((a) => (a.kind?.kind === "MenuItem" ? a.factory() : null))
+    .find((m) => m && m.id === "usage-pill-toggle");
+  const deferredPillCommand = addsDeferred
+    .map((a) => (a.kind?.kind === "Command" ? a.factory() : null))
+    .find((c) => c && c.slash?.name === "pill");
+  if (!deferredToggleItem || !deferredPillCommand) {
+    fail("the deferred-store window must register both pill toggle entries");
+  }
+  try {
+    // Two toggles, ONE tick: no await between them, so both read the same
+    // starting value (visible=true) and both compute next=false.
+    deferredToggleItem.run();
+    deferredPillCommand.run();
+  } catch (err) {
+    fail(`the toggle run threw with a deferred store: ${err && err.message ? err.message : err}`);
+  }
+  // The writes are still queued here - the store must read its STARTING value
+  // (this is what proves the scenario actually defers), while the poll the
+  // setup started is already stopped by the first apply(false) and no new
+  // poll started (a read-back-based apply would have seen the stale true and
+  // started timers instead of stopping any).
+  if (deferredStore.value.visible !== true) {
+    fail("the deferred store must still read its starting value before the microtask flush");
+  }
+  if (timers.length !== timersBeforeDeferred) {
+    fail(`applyPillVisibility must not start a poll from the computed false (timers=${timers.length})`);
+  }
+  if (
+    cleared.length !== clearedBeforeDeferred + 1 ||
+    cleared[cleared.length - 1] !== timers[timersBeforeDeferred - 1]
+  ) {
+    fail(
+      `the first computed false must stop exactly the setup-started poll ` +
+        `(cleared=${cleared.length - clearedBeforeDeferred}, timers=${timers.length})`,
+    );
+  }
+  if (deferredStore.appliedCount() !== 0) {
+    fail(`no queued mutation may apply before the flush, got ${deferredStore.appliedCount()}`);
+  }
+  // Flush the microtask queue: both queued mutations apply in call order.
+  await new Promise((resolve) => setImmediate(resolve));
+  if (deferredStore.appliedCount() !== 2) {
+    fail(`both toggles must apply their write in call order, got ${deferredStore.appliedCount()}`);
+  }
+  if (deferredStore.value.visible !== false) {
+    fail(
+      `the store's final visible value must equal the second computed next (false), got ${deferredStore.value.visible}`,
+    );
+  }
+  if (deferredPillCommand && typeof deferredPillCommand.run === "function") {
+    const deferredPillEntry = addsDeferred
+      .map((a) => (a.kind?.kind === "ComposerPill" ? a.factory() : null))
+      .find((p) => p && p.id === "usage");
+    if (!deferredPillEntry || deferredPillEntry.show({ session: { id: "ses_smoke" } }) !== undefined) {
+      fail("after the deferred toggles the pill must render nothing (store hidden)");
+    }
+  }
+
   restoreGlobals();
   pass(
     "bundle loads, setup() registers panel/menu items/commands/pill (factories run eagerly by the add stub, so a bare later-const reference fails here), pill renders (80% ctx, warning); " +
       "/pill and the + menu item flip the persisted store (show() and the poll follow instantly, both ways); " +
-      "a second setup() with the store still hidden registers everything, renders nothing, starts no timer",
+      "a second setup() with the store still hidden registers everything, renders nothing, starts no timer; " +
+      "a deferred store write survives two same-tick toggles (computed nexts applied in call order, no read-back)",
   );
 }
 

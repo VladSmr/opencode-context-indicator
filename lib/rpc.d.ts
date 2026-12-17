@@ -83,6 +83,40 @@ export interface DesktopRow {
   readonly preSource: string
 }
 
+/**
+ * XS-1 (2.1.4): cross-session aggregate over the whole state.json snapshot
+ * (every measured session the server's process sees, not just the open
+ * family). Rides the existing `family` poll response as an ADDITIVE OPTIONAL
+ * field: an older server does not emit it and the panel hides the aggregate
+ * line. Honesty rule (upstream request #58024): a figure that cannot be
+ * computed is absent (null on the pure server-side computation is omitted on
+ * the wire) - the panel renders "not reported" / "n/a", never a fake 0%.
+ */
+export interface DesktopCrossSessionStats {
+  /** Distinct measured (non-phantom) sessions in the snapshot. */
+  readonly sessions: number
+  /** Sum of the entries' full-prompt `input` over non-phantom entries. */
+  readonly inputTokens: number
+  /**
+   * Sum of the persisted cache-pair anchors (`cacheInput`, the FULL prompt the
+   * pair was measured against; 2.0.6+). Absent when no entry carries a valid
+   * pair (a finite anchor <= the entry's own input).
+   */
+  readonly cacheInputTokens?: number
+  /**
+   * cacheInputTokens / pairInputTokens (0..1) - the denominator counts only
+   * prompts of pair-valid sessions. Absent when no valid pair exists
+   * or nothing was measured - rendered "hit n/a", never 0%.
+   */
+  readonly hitRate?: number
+  /**
+   * Sum of the cumulative lifetime token totals (host `session.usage.updated`,
+   * 2.0.8+). Absent when no entry reports one - rendered "lifetime not
+   * reported".
+   */
+  readonly lifetimeTokens?: number
+}
+
 /** Output of the `family` method. */
 export interface DesktopFamilyResult {
   readonly rows: readonly DesktopRow[]
@@ -91,6 +125,11 @@ export interface DesktopFamilyResult {
    * Optional on the wire so a newer window can talk to an older server.
    */
   readonly maxRows?: number
+  /**
+   * Cross-session aggregate (XS-1, 2.1.4). Optional on the wire: an older
+   * server does not emit it.
+   */
+  readonly cross?: DesktopCrossSessionStats
 }
 
 export declare const DesktopContextRpc: Rpc.PortableDefinition

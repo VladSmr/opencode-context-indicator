@@ -15,7 +15,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { DesktopContextRpc } from "../lib/rpc.js"
-import type { DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
+import type { DesktopCrossSessionStats, DesktopFamilyResult, DesktopRow } from "../lib/rpc.js"
 import { fmt, splitFamily, familyTail, sumCtx, sumLifetime, maxFamilyRows, familyDepth, sortFamilyRows, familyVisibility, subtreeTotals, compactionLeftLabel, mediaDetail } from "../lib/format.js"
 import { nameColorCss } from "../lib/name-color.js"
 import { categoryColorCss } from "../lib/category-color.js"
@@ -732,6 +732,11 @@ const styles = {
 export function ContextPanel(props: { session: MountedSession }) {
   const ctx = usePlugin()
   const [rows, setRows] = createSignal<readonly DesktopRow[]>([])
+  // XS-1 (2.1.4): cross-session aggregate over the whole state.json snapshot,
+  // riding the same poll response as the rows (no second poll loop). Null
+  // until the first server answer carries it; an older server never sets it
+  // and the aggregate line stays hidden.
+  const [cross, setCross] = createSignal<DesktopCrossSessionStats | null>(null)
   const [error, setError] = createSignal("")
   const [loaded, setLoaded] = createSignal(false)
   // Visible-row cap: the server sends its effective value (env override read
@@ -819,6 +824,7 @@ export function ContextPanel(props: { session: MountedSession }) {
         setLoaded(false)
         // Never show another session's numbers while this one loads.
         setRows([])
+        setCross(null)
         setError("")
         setExpanded(false)
         setExtraPages(0)
@@ -835,6 +841,9 @@ export function ContextPanel(props: { session: MountedSession }) {
             if (disposed) return
             const incoming = Array.isArray(result?.rows) ? result.rows : []
             setRows(reconcileRows(rows(), incoming))
+            // XS-1: the aggregate rides the same response (additive optional
+            // field - an older server omits it and the line stays hidden).
+            setCross(result?.cross ?? null)
             if (typeof result?.maxRows === "number" && result.maxRows >= 0) {
               setMaxRows(Math.floor(result.maxRows))
             }
@@ -979,10 +988,29 @@ export function ContextPanel(props: { session: MountedSession }) {
   // Whole family: every session's own context usage added up. Labelled in the
   // UI as a sum across windows, because each subagent has its own window.
   const familyTotal = () => sumCtx(rows())
-
   // Cumulative lifetime spend across the whole family (all tokens, survives
   // compaction) - distinct from the window sum above.
   const familyLifetime = () => sumLifetime(rows())
+
+  // XS-1 (2.1.4, upstream request #58024): cross-session aggregate over every
+  // session the plugin measured for the whole state.json snapshot (all roots,
+  // not just the open family). Rides the existing poll response; the line is
+  // rendered only when the snapshot measured at least one session. The honest
+  // wordings mirror the TUI panel's muted n/a: a figure the server could not
+  // compute is absent on the wire and renders "n/a" / "not reported" - never
+  // a fabricated 0%.
+  const crossVisible = createMemo(() => {
+    const stats = cross()
+    return stats && stats.sessions > 0 ? stats : null
+  })
+  const crossHitLabel = () => {
+    const rate = cross()?.hitRate
+    return rate != null ? `hit ${Math.round(rate * 100)}%` : "hit n/a"
+  }
+  const crossLifetimeLabel = () => {
+    const total = cross()?.lifetimeTokens
+    return total != null ? `lifetime ${fmt(total)} tok` : "lifetime not reported"
+  }
 
   // Tail summary for the "+N more" row when some children are hidden.
   const tail = createMemo(() => familyTail(list().hidden, familyTotal()))
@@ -1630,6 +1658,34 @@ export function ContextPanel(props: { session: MountedSession }) {
                 </div>
               </Show>
             </>
+          )}
+        </Show>
+        <Show when={crossVisible()}>
+          {(c) => (
+            <div style={styles.section}>
+              <div
+                style={styles.totalRow}
+                title="Every session this plugin measured across the whole snapshot (all roots and projects), not just the open family. Each session has its own window - this is a sum of token volumes, not one occupancy figure. The hit rate is the persisted prompt-cache share of the measured prompt."
+              >
+                <span style={styles.label}>All sessions ({c().sessions})</span>
+                <span style={styles.value}>input {fmt(c().inputTokens)} tok</span>
+                <span
+                  style={styles.share}
+                  title={
+                    c().hitRate != null
+                      ? "Prompt-cache hit rate across sessions with a reported cache pair."
+                      : "No session in the snapshot reported a cache pair for its current prompt."
+                  }
+                >
+                  {crossHitLabel()}
+                </span>
+              </div>
+              <div style={styles.meta}>
+                <span title="Cumulative tokens across all sessions' lifetimes (prompt incl. cache + output + reasoning), from the host's session.usage.updated totals. Hidden behind 'not reported' until at least one session reports one.">
+                  {crossLifetimeLabel()}
+                </span>
+              </div>
+            </div>
           )}
         </Show>
       </Show>

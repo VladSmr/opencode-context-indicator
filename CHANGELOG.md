@@ -4,6 +4,55 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.1.4 - 2026-12-17
+
+- **Host alignment: opencode 2.6.1 / OpenTUI 0.9.18.** Dev dependencies
+  track the released host (`@opencode/plugin` 2.6.1, `@opentui/*` 0.9.18);
+  the host removed the `./gui` exports in 2.6.0, so the legacy GUI preset and
+  host types are vendored under `types/legacy-gui/` (FROZEN, verbatim from
+  2.5.1) feeding both the gui typecheck and the `build:gui` vite preset; the
+  provided-module list inside is frozen at 2.5.1 and must be re-verified on
+  host bumps until the GUI migration (backlog OI-2). The e2e harness resolves
+  the plugin CLI through the 2.6.0 flat install root (Rune Desktop layout).
+
+- **`experimental.step` turn-boundary invalidation (OI-3).** The new host
+  session hook fires before every model step; on the first step of a new
+  user turn the plugin now drops the in-memory prompt-cache trio (read/write
+  figures and the full-prompt anchor move together) for that session, so the
+  live surfaces and the persisted state immediately stop pairing the fresh
+  prompt with the previous turn's cache figures: a following step that
+  reports no cache inherits the previous anchor (n/a) instead of re-anchoring
+  the old pair to the new prompt (the exact-equality hit-rate guard stays;
+  the boundary is now explicit and immediate). The last-known input display
+  is deliberately untouched, later steps and post-compaction refires are
+  no-ops, and nothing is persisted or logged per step. Registration is
+  defensive: older hosts accept the unknown hook name and simply never fire
+  it (silently inert, no behavior change); a host that rejects the
+  registration is logged once and setup continues unchanged.
+
+- **Desktop panel: cross-session aggregate with cache hit rate (upstream
+  request #58024).** Below the family view the panel shows one compact
+  "All sessions (N)" line aggregating every measured session of the whole
+  snapshot (all roots, not just the open family; shown even while the open
+  session has no measurement yet): the summed input tokens, the prompt-cache
+  hit rate derived from the persisted pair anchors of the pair-reporting
+  sessions only, and the cumulative lifetime total. Honesty rules: no valid
+  cache pair renders `hit n/a`, no reported lifetime renders `lifetime not
+  reported` - never a fabricated 0%. The aggregate rides the existing panel
+  poll response as an additive optional RPC field (`cross`); older GUI
+  bundles keep working.
+
+- **Pill toggle proven order-independent against deferred store writes.**
+  The GUI runtime smoke now drives the toggle twice within one tick against
+  a store stub whose update() defers the write to a microtask: both
+  computed nexts apply in call order and the visibility application used
+  the computed value, not a read-back of the still-stale store.
+
+- Unit harness: 231 checks (T112a-c `experimental.step` boundary +
+  setup-survival, T113-T115 cross-session aggregate, T116 the whole-trio
+  boundary regression: boundary -> silent step -> write keeps the previous
+  anchor).
+
 ## 2.1.3 - 2026-12-15
 
 - **Media is a true 9th category (2.1.3).** Sessions with images or

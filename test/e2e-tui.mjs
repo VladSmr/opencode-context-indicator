@@ -96,8 +96,9 @@ const runStartedAt = Date.now();
 const localAppData = process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local");
 const CLI_CANDIDATES = [
   process.env.OPENCODE_CLI || "",
+  join(localAppData, "Programs", "@opencode-aidesktop", "opencode-cli.exe"), // Rune layout (2.6.0+): flat install root
   join(localAppData, "Programs", "@opencode-aidesktop", "resources", "opencode-cli.exe"),
-  join(localAppData, "@opencode-aidesktop", "resources", "opencode-cli.exe"), // legacy layout
+  join(localAppData, "@opencode-aidesktop", "resources", "opencode-cli.exe"), // legacy Electron layout
 ].filter(Boolean);
 
 let resolvedCliPath = "";

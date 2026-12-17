@@ -157,7 +157,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.5.1 (the merged PR #51271 description
+released host from 2.1.4 through 2.6.1 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the
@@ -434,7 +434,19 @@ the desktop app's background server restarts.
 
 The result carries `rows` plus `maxRows` — the effective visible-row cap (the
 env override is read server-side, where `process.env` exists; the window has no
-`process`). The window splits `rows` with that cap and offers **Show N more**
+`process`). Since 2.1.4 it also carries `cross` — the additive optional
+**cross-session aggregate** (upstream request #58024): `sessions` (distinct
+measured sessions in the whole snapshot, all roots, not just the open family),
+`inputTokens` (their summed full-prompt input), `cacheInputTokens`/`hitRate`
+(the persisted pair anchors and the rate, computed over the pair-VALID
+sessions only) and `lifetimeTokens` (the cumulative usage totals). The
+always-computable fields are required inside `cross`; a figure that cannot be
+computed honestly (no valid cache pair, no lifetime reported by any entry) is
+OMITTED rather than flattened to 0 - the panel renders `hit n/a` / `lifetime
+not reported`, never a fake percentage. The aggregate rides every `family`
+answer including the empty early-returns, so a fresh session showing "No
+measurement yet" still gets the `All sessions` line; an older server omits the
+field and the panel hides the line. The window splits `rows` with that cap and offers **Show N more**
 (adds one cap-sized page per click), **Show all** (an explicit huge limit) and
 **Collapse** (back to one page), so hidden rows are reachable instead of a dead
 `+N more` line. Every row already carries the nine categories, so the panel
@@ -498,6 +510,14 @@ rebuilt on every poll.
 
 The TUI panel reads the env directly and prints `[s: all sessions]` next to its
 tail (the `s` picker is uncapped).
+
+Since 2.6.0 the host no longer exports the GUI build preset and types, so the
+legacy copies are vendored under `types/legacy-gui/` (FROZEN, verbatim from
+`@opencode/plugin@2.5.1`): `tsconfig.gui.json` maps `@opencode/plugin/gui` to
+them for the typecheck and `vite.gui.config.mjs` imports the `gui()` build
+preset from them. The provided-module list inside is frozen at 2.5.1 and must
+be re-verified against every host bump until the GUI migration (backlog OI-2)
+removes the dependency.
 
 ## `state.json` fields
 
