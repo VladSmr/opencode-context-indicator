@@ -37,8 +37,9 @@
  *       read-back), a restart with the store hidden starts no poll, Disposing
  *       stops both polls, and a response still in flight for the OLD session
  *       discards itself whole while the switch re-fetches for the new one;
- *       plus the real psychoscript VM (Node >= 24) parses the CJS entry and
- *       enforces the require allowlist (skipped with a notice on older Node)
+ *       plus the real psychoscript VM (Node >= 24) parses the CJS entry
+ *       shape, lands its host calls and exercises the host-side require
+ *       allowlist end to end (skipped with a notice on older Node)
  *
  * Skip with:  npm publish --ignore-scripts
  *             (useful for testing the pack output without running checks)
@@ -8728,11 +8729,14 @@ console.log("\n(g) Psychoscript GUI plugin manifest...");
 //   Add* contribution calls.
 //
 //   Part 2 (Node >= 24 only): the real psychoscript VM parses the CJS entry
-//   shape and enforces its require allowlist. psychoscript 0.20 needs
-//   Node >= 24 (it crashes on older runtimes via the Float16Array stdlib),
-//   so on Node < 24 the part is SKIPPED with a printed notice - local Node
-//   22 takes that path (CI runs Node 24, where the probe executes), and
-//   gate (g)'s static scan covers the same ground below Node 24.
+//   shape and exercises the host-side require allowlist (a bare runtime
+//   resolves no modules; the host map rejects anything outside it and
+//   serves the entry's local ./ specifier through the same map).
+//   psychoscript 0.20 needs Node >= 24 (it crashes on older runtimes via
+//   the Float16Array stdlib), so on Node < 24 the part is SKIPPED with a
+//   printed notice - local Node 22 takes that path (CI runs Node 24, where
+//   the probe executes), and gate (g)'s static scan covers the same ground
+//   below Node 24.
 // ---------------------------------------------------------------------------
 console.log("\n(h) Desktop GUI plugin runtime smoke...");
 {
@@ -9100,7 +9104,7 @@ console.log("\n(h) Desktop GUI plugin runtime smoke...");
   // popover from ComposerPillView.rows - binary-verified - so renderMenu is
   // the only working path). The menu must offer two buttons: open the panel /
   // flip the pill. Plain fail() ifs like the rest of this section - the
-  // counter stays 240/242.
+  // counter does not move.
   if (typeof pillSpec.renderMenu !== "function") {
     fail("the pill must build its popover through renderMenu (the 2.6.3 runtime ignores ComposerPillView.rows)");
   }
@@ -9264,7 +9268,7 @@ console.log("\n(h) Desktop GUI plugin runtime smoke...");
   // --- reply-envelope legs ---------------------------------------------------
   // The base stub above replies in the CURRENT host envelope ({ output }
   // wrapper), so every leg so far exercised the fetchFamily unwrap. Two more
-  // shapes must not regress (plain fail() ifs - the counter stays 240/242):
+  // shapes must not regress (plain fail() ifs - the counter does not move):
   // the legacy bridge generation (payload directly in json, host <= 2.6.1)
   // must still commit rows through the pass-through, and an unrecognized
   // future shape must degrade without throwing.
@@ -9314,49 +9318,117 @@ console.log("\n(h) Desktop GUI plugin runtime smoke...");
         "scan covers this runtime instead",
     );
   } else {
-    const { Runtime } = await import("psychoscript");
-    const recorded = [];
-    const vmPluginStub = {
-      defineWindow: (setup) => {
-        recorded.push("defineWindow");
-        return { setup };
-      },
-    };
-    // The entry's shape, miniature: CJS require + defineWindow + a setup()
-    // that reaches host calls THROUGH the window context.
-    const vmSource = [
-      "const plugin = require('@opencode/plugin');",
-      "const api = plugin.defineWindow(function setup(win) {",
-      "  win.addPanel({ id: 'smoke-probe' });",
-      "});",
-      "api.setup({ addPanel: function (spec) { recordPanel(spec.id); } });",
-    ].join("\n");
-    const runtime = Runtime.make({});
-    runtime.execute(vmSource, {
-      modules: { "@opencode/plugin": vmPluginStub },
-      globals: (run) => [{ name: "recordPanel", value: (id) => recorded.push(id) }],
-      translate: { functions: "source" },
-    });
-    check("H9 the real psychoscript VM parses the CJS entry and setup() reaches the host", () => {
-      assert(recorded[0] === "defineWindow", `defineWindow not reached: ${JSON.stringify(recorded)}`);
-      assert(recorded.includes("smoke-probe"), `setup() never reached the host calls: ${JSON.stringify(recorded)}`);
-    });
-    // The VM's own require allowlist: a bare Node built-in must throw inside
-    // the program (the runtime mirror of gate (g)'s static scan).
-    let builtinThrew = "";
+    // Results are collected first and judged after: an import/make/execute
+    // failure lands in the catch as one readable gate failure (part 1's
+    // pattern) instead of a raw stack that skips the summary, and no check
+    // can race the VM - execute() is async and a failed run RESOLVES as
+    // { ok: false, error }.
+    let recorded, served, setupSource, run, bareRun, rejectedRun;
     try {
-      runtime.execute('require("fs")', {
-        modules: {},
-        globals: () => [],
-        translate: { functions: "source" },
+      const { Runtime, Host } = await import("psychoscript");
+      recorded = [];
+      served = [];
+      setupSource = "";
+      // The entry's CJS shape, miniature, against the REAL VM: require()
+      // resolves ONLY through the host-side module map (the bare VM resolves
+      // no modules of its own - proven by the bare leg below), the setup
+      // callback crosses to the host as its source text (translate.functions
+      // "source"), and the program's own host calls land. The pre-2.2.0
+      // probe fired its checks before the VM had run and only ever passed
+      // because every Node < 24 run skipped the whole part (globals and
+      // translate are Runtime.make options; execute() takes none of them).
+      const serveModule = (spec) => {
+        served.push(spec);
+        if (spec === "@opencode/plugin") {
+          return {
+            defineWindow: Host.fn((fnArgs) => {
+              recorded.push("defineWindow");
+              setupSource = typeof fnArgs[0] === "string" ? fnArgs[0] : "";
+              return { setup: fnArgs[0] };
+            }),
+          };
+        }
+        if (spec === "./gui-format.js") {
+          return {
+            pct: Host.fn((fnArgs) => {
+              recorded.push("pct:" + String(fnArgs[0]));
+              return fnArgs[0];
+            }),
+          };
+        }
+        throw new Error("module not allowlisted: " + spec);
+      };
+      const probeGlobals = () => ({
+        require: Host.fn((args) => serveModule(String(args[0]))),
+        recordPanel: Host.fn((fnArgs) => {
+          recorded.push(String(fnArgs[0]));
+          return null;
+        }),
       });
+      const vmSource = [
+        "const plugin = require('@opencode/plugin');",
+        "const fmt = require('./gui-format.js');",
+        "plugin.defineWindow(function setup(win) {",
+        "  win.addPanel({ id: 'smoke-probe' });",
+        "});",
+        "fmt.pct('80');",
+        "recordPanel('smoke-probe');",
+      ].join("\n");
+      run = await Runtime.make({ globals: probeGlobals, translate: { functions: "source" } }).execute(vmSource);
+      bareRun = await Runtime.make({ globals: () => ({}) }).execute('require("@opencode/plugin")');
+      rejectedRun = await Runtime.make({ globals: probeGlobals }).execute('require("fs")');
     } catch (err) {
-      builtinThrew = err && err.message ? err.message : String(err);
+      fail("psychoscript probe could not run: " + (err && err.message ? err.message : String(err)));
     }
-    check("H10 the psychoscript VM rejects a require() outside the allowlist", () => {
-      assert(builtinThrew.length > 0, 'require("fs") did not throw inside the VM');
-    });
-    pass(`psychoscript in-VM structural smoke green on ${process.version} (CJS entry + allowlist)`);
+    let probeOk = false;
+    check(
+      "H9 the real psychoscript VM parses the CJS entry shape (require + defineWindow) and every host call lands",
+      () => {
+        assert(run.ok, `the program failed inside the VM: ${run.ok ? "" : JSON.stringify(run.error)}`);
+        const entryServed = served.filter((s) => s !== "fs");
+        assert(
+          entryServed[0] === "@opencode/plugin" && entryServed[1] === "./gui-format.js",
+          `the host map did not serve the entry's specifiers in order: ${JSON.stringify(served)}`,
+        );
+        assert(recorded[0] === "defineWindow", `defineWindow not reached: ${JSON.stringify(recorded)}`);
+        assert(
+          recorded.includes("pct:80"),
+          `the host-served local module's function never landed: ${JSON.stringify(recorded)}`,
+        );
+        assert(
+          recorded.includes("smoke-probe"),
+          `the program's own host call never landed: ${JSON.stringify(recorded)}`,
+        );
+        assert(setupSource.includes("addPanel"), "the entry's setup callback did not cross to the host");
+        probeOk = true;
+      },
+    );
+    // The VM's module map is HOST-ONLY: require() resolves only what the
+    // host binds - a bare runtime fails an unprovided specifier with a
+    // resolution diagnostic, and the host's own allowlist rejects anything
+    // outside its map (the runtime mirror of gate (g)'s static allowlist
+    // scan). Measured on 0.20.0, the bare failure reads 'Error: Cannot
+    // import "@opencode/plugin": packages can't be installed here.' - the
+    // assert matches the stable prefix so a 0.20.x rewording of the tail
+    // cannot break the gate.
+    let bareOk = false;
+    check(
+      "H10 the psychoscript VM resolves require() only through host-provided modules (a bare runtime fails an unprovided specifier; the host map rejects a built-in)",
+      () => {
+        assert(
+          bareRun.ok === false && /Cannot import "@opencode\/plugin"/.test(String(bareRun.error?.message)),
+          `a bare runtime did not fail require("@opencode/plugin") on module resolution: ${JSON.stringify(bareRun)}`,
+        );
+        assert(
+          rejectedRun.ok === false && /module not allowlisted: fs/.test(String(rejectedRun.error?.message)),
+          `the host map did not reject require("fs"): ${JSON.stringify(rejectedRun)}`,
+        );
+        bareOk = true;
+      },
+    );
+    if (probeOk && bareOk) {
+      pass(`psychoscript in-VM structural smoke green on ${process.version} (CJS entry shape + host-side module map)`);
+    }
   }
 }
 

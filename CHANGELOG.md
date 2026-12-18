@@ -216,6 +216,26 @@ matrix; everything below concerns the V2 path unless stated otherwise.
   manifest/parity gate (g) + 3 render/race runtime-smoke checks; the
   psychoscript in-VM probe adds 2 more on Node >= 24).
 
+- **Gate fix: the Node >= 24 psychoscript in-VM probe actually runs now.**
+  The probe was written against an imagined API - `Runtime.execute` was
+  called without `await` (the real `execute` is async and a failed run
+  RESOLVES as `{ ok: false, error }`), `globals`/`modules`/`translate` were
+  passed to `execute` although the real API only accepts them on
+  `Runtime.make`, and the miniature relied on a program-function round-trip
+  the documented value-crossing model does not support - so on the first
+  Node 24 run both checks failed (`defineWindow not reached: []`,
+  `require("fs") did not throw`). It had never executed before: every local
+  run is Node 22, where the part skips. The probe is rewritten against the
+  real 0.20.0 API (host globals via `Host.fn`, the setup callback asserted
+  as the source text it crosses as, a bare-runtime leg proving module
+  resolution is host-only - an unprovided specifier fails with a resolution
+  diagnostic - and a hosted leg proving the host map rejects a built-in)
+  plus a readable hard failure when the import or a run itself throws. The
+  green smoke marker now prints only when both checks actually passed.
+  Verified by execution on Node 22 (241) and Node 24.24.0 (243, probe
+  executing; Node 24 obtained one-off via `npm install --no-save node@24`
+  and pruned before release).
+
 - **Host pin: `@opencode/plugin` 2.6.4 (Desktop 2.6.4, released 2026-12-18).**
   Pack diff vs 2.6.3: `dist/` (the server + TUI plugin API) is byte-identical;
   only the `gui-experimental/` surface moved (plus the package's own
