@@ -1,0 +1,35 @@
+#:schema ./node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+# gui/plugin.toml - the Psychoscript plugin manifest (backlog OI-2, 2.2.0).
+#
+# OpenCode Desktop 2.6+ loads GUI plugins from this manifest instead of the
+# legacy Electron .cjs bundle (which the host refuses since 2.6.0 - the 2.1.4
+# publish showed 121 WARNs and zero surfaces). The npm export
+# "./gui-experimental" must resolve to THIS FILE for the host to see the
+# folder as a Psychoscript plugin.
+#
+# contract "1.20" targets Desktop 2.6.0 (contract 1.20) through 2.6.4
+# (2.6.1-2.6.3 ship contract 1.21, 2.6.4 ships 1.22 - additive: .ts/.tsx
+# entries, the server-rpc/shaders capabilities, new ui.* widget type aliases;
+# the new server-rpc grant is also satisfied by our server-write): the same
+# major loads, a newer minor only warns.
+# version MUST equal package.json's version - the gate (g) check enforces it,
+# because any file change (this one included) re-triggers the host's
+# trust/Enable prompt and re-copies the sidecar.
+#
+# The VM runs CommonJS only: the entry (init.js, the schema default) and its
+# local ./ requires are plain CJS; lib/*.js are ESM and cannot be required
+# from here, so the pieces the panel needs are ported 1:1 into
+# gui-format.js / gui-name-color.js / gui-category-color.js.
+id = "context-indicator"
+name = "Context indicator"
+version = "2.2.0"
+contract = "1.20"
+description = "Context-window usage side panel, composer pill and /pill toggle for OpenCode Desktop."
+capabilities = ["server-write"]
+
+# The pill visibility store (issue #1 / 2.1.2): one boolean wrapper the host
+# persists across Desktop restarts. Declared here so the manifest documents
+# it; the host loads every declared store before setup runs.
+[[stores]]
+name = "pill"
+scope = "global"

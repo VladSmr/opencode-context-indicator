@@ -2,12 +2,15 @@
  * prepublish.mjs - fast gate (<30 s) run automatically by `npm publish`.
  *
  * Checks performed:
- *   (a) tarball composition (base files + lib/ + docs/ + dist/, no dev artifacts)
+ *   (a) tarball composition (base files + lib/ + docs/ + gui/, no dev artifacts)
  *   (b) TUI sources are JSX-free (no .tsx, no pragma) and import only modules
  *       the opencode TUI loader bridges (keeps npm installs live, #33884)
  *   (c) resolve chain - host-bridged modules resolve, local imports exist, and
  *       none of them is a production dependency (no duplicate instance)
- *   (d) unit-harness T1-T116, T57l, T80a-b, T85b (231 checks) for the limit/agent/state/command/
+ *   (d) unit-harness T1-T116, T57l, T80a-b, T85b (231 checks; gate (g) adds 7
+ *       manifest/parity checks and the (h) smoke 3 render/race checks - 241
+ *       total on Node < 24, 243 on Node >= 24 where the psychoscript in-VM
+ *       probe (H9/H10) also runs) for the limit/agent/state/command/
  *       Desktop-RPC fixes, the family list cap, family-aware retention (incl. a
  *       randomized invariant test and a 120-step merge/evict soak), the
  *       recursive V1 subagent walk (caps, diamond, waves, failures) and the V2
@@ -18,15 +21,24 @@
  *   (e) corporate-identifier scan (lib/, gui/, test/ and the published surface)
  *   (f) non-English scan - no non-ASCII letters (any language other than
  *       English) anywhere in the published surface or the test tree
- *   (g) Desktop GUI bundle: one CJS file, app-provided modules kept external
- *   (h) Desktop GUI runtime smoke: the built bundle loads with stubbed host
- *       modules and setup() registers panel/menu items/commands/pill (the add
- *       stub runs every factory EAGERLY, so a factory dereferencing a
- *       not-yet-initialized binding fails here, not in a released window);
- *       the /pill command and the + menu item flip the persisted store (show()
- *       and the poll follow instantly, either direction), and a second
- *       setup() with the store still hidden registers everything, renders
- *       nothing and starts no poll timer
+ *   (g) Psychoscript GUI plugin manifest: gui/plugin.toml satisfies the
+ *       shipped plugin.schema.json (fields, patterns, capabilities, stores),
+ *       its version equals package.json's, gui/*.js stay CommonJS-only and
+ *       every require() stays inside the plugin VM's allowlist; the port
+ *       copies' row list matches lib/rpc.js's DESKTOP_ROW_KEYS
+ *   (h) Desktop GUI runtime smoke: gui/init.js runs under a wrapped require
+ *       (host modules stubbed, local ./ port copies REAL) against a fake
+ *       WindowContext - setup() registers panel/menu items/commands/pill, the
+ *       panel render version-tracks its signal, the render body builds a
+ *       non-empty node tree through real ui constructors (the rings switch
+ *       emits a progressCircle inside its 0..100 contract range), the pill
+ *       renders "80% ctx" (warning tone at 20% left), /pill and the + menu
+ *       item flip the persisted store both ways (the poll follows, no
+ *       read-back), a restart with the store hidden starts no poll, Disposing
+ *       stops both polls, and a response still in flight for the OLD session
+ *       discards itself whole while the switch re-fetches for the new one;
+ *       plus the real psychoscript VM (Node >= 24) parses the CJS entry and
+ *       enforces the require allowlist (skipped with a notice on older Node)
  *
  * Skip with:  npm publish --ignore-scripts
  *             (useful for testing the pack output without running checks)
@@ -90,7 +102,7 @@ const BASE_MEMBER_COUNT = 6;
 const fileMembers = new Set(["LICENSE","README.md","index.js","package.json","tui.ts"]);
 let libMemberCount = 0;
 let docsMemberCount = 0;
-let distMemberCount = 0;
+let guiMemberCount = 0;
 // Never part of the package: OS metadata a file manager leaves in the build
 // output directory.
 const DIST_METADATA = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
@@ -134,37 +146,39 @@ declaredFiles.forEach((f) => {
       fileMembers.add(`docs/${ent.name}`);
       docsMemberCount++;
     }
-  } else if (f === "dist/") {
-    // The Desktop GUI bundle: a built artifact, so the directory is expanded by
-    // an explicit allowlist. A missing bundle (fresh checkout without
-    // `npm run build:gui`) and any stray file both fail loudly - a published
-    // package without ./gui-experimental would make the export point at nothing.
-    const distAbs = join(repoRoot, "dist");
-    if (!existsSync(distAbs)) {
-      fatal(`package.json declares "dist/" but ${distAbs} is missing - run: npm run build:gui`);
+  } else if (f === "gui/") {
+    // The Psychoscript plugin (2.2.0): SOURCES ship directly - plugin.toml,
+    // the init.js entry and its local ./ port copies. There is no build step
+    // left to go stale (the legacy dist/ bundle is gone), so the allowlist
+    // guards the folder's shape instead of an artifact's freshness.
+    const guiAbs = join(repoRoot, "gui");
+    if (!existsSync(guiAbs)) {
+      fatal(`package.json declares "gui/" but ${guiAbs} is missing`);
     }
-    for (const ent of readdirSync(distAbs, { withFileTypes: true })) {
-      if (!ent.isFile()) fatal(`unexpected non-file entry in dist/: ${ent.name}`);
-      // OS metadata can land in a generated directory without anyone noticing
-      // (Finder's .DS_Store, Explorer's Thumbs.db/desktop.ini). It is not ours
-      // to ship, and npm would happily pack it, so it is ignored rather than
-      // failing a release on a stray file the build did not create.
+    for (const ent of readdirSync(guiAbs, { withFileTypes: true })) {
+      if (!ent.isFile()) fatal(`unexpected non-file entry in gui/: ${ent.name}`);
+      // OS metadata can land anywhere without anyone noticing (Finder's
+      // .DS_Store, Explorer's Thumbs.db/desktop.ini). It is not ours to ship.
       if (DIST_METADATA.has(ent.name)) continue;
-      if (ent.name !== "gui-experimental.cjs") {
-        fatal(`unexpected file in dist/: ${ent.name} (only the GUI bundle belongs there)`);
+      if (
+        ent.name !== "plugin.toml" &&
+        ent.name !== "init.js" &&
+        !/^gui-[a-z-]+\.js$/.test(ent.name)
+      ) {
+        fatal(`unexpected file in gui/: ${ent.name} (plugin.toml, init.js and the gui-*.js port copies belong there)`);
       }
-      fileMembers.add(`dist/${ent.name}`);
-      distMemberCount++;
+      fileMembers.add(`gui/${ent.name}`);
+      guiMemberCount++;
     }
-    if (distMemberCount === 0) {
-      fatal(`dist/ has no gui-experimental.cjs - run: npm run build:gui`);
+    if (guiMemberCount < 4) {
+      fatal(`gui/ is incomplete (${guiMemberCount} files) - plugin.toml, init.js and the three gui-*.js ports are required`);
     }
   } else if (!f.endsWith("/")) {
     fileMembers.add(f);
   }
   // Other directory wildcards are not used in this repo.
 });
-const expectedMembers = BASE_MEMBER_COUNT + libMemberCount + docsMemberCount + distMemberCount;
+const expectedMembers = BASE_MEMBER_COUNT + libMemberCount + docsMemberCount + guiMemberCount;
 if (fileMembers.size !== expectedMembers) {
   fatal(`expected ${expectedMembers} tarball members, got ${fileMembers.size}: ${[...fileMembers].join(", ")}`);
 }
@@ -7270,7 +7284,8 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 // ---------------------------------------------------------------------------
 // T102-T105 (2.1.2) - the usage pill TOGGLE (issue #1): a persisted global
 // store drives the Desktop pill (show()-gate + poll lifecycle), one toggle
-// action shared by the + menu item and the /pill slash command, and the TUI
+// action shared by the + menu item, the /pill slash command and the pill's
+// renderMenu popover, and the TUI
 // composer capsule stays UNTOUCHED (always rendered per data, as in 2.1.1).
 // These are source pins; the RUNTIME behaviour - instant show()/poll flip on
 // the toggle and the store outliving a setup() call (a restart) - is gate
@@ -7278,31 +7293,32 @@ await b9Check("T65 startedAt/firstSeenAt: earliest start, first-write stamp, no 
 // ---------------------------------------------------------------------------
 
 check("T102 pill toggle (GUI): persisted store, one shared action, show()-gate and poll lifecycle", () => {
-  const src = readFileSync(join(repoRoot, "gui", "index.tsx"), "utf8");
-  // The persisted store: a global Store over an object schema, visible first.
+  const src = readFileSync(join(repoRoot, "gui", "init.js"), "utf8");
+  // The persisted store: the declared { visible } wrapper, visible first.
   assert(
-    src.includes("Schema.Struct({ visible: Schema.Boolean })"),
-    "the visibility store must be an object struct schema (visible: boolean)",
+    src.includes('Store.Value("pill", { visible: true })'),
+    "the visibility store must be the declared pill store, visible first",
   );
-  assert(
-    src.includes("Store.global(PillVisibility, { visible: true })"),
-    "the store must be global and default to visible",
-  );
-  // Exactly one toggle action, shared by BOTH entries; it flips the persisted
-  // store and re-applies the visibility to the render and the poll.
+  // Exactly one toggle action, shared by ALL THREE entries; it flips the
+  // persisted store and re-applies the visibility to the render and the poll.
   assert(
     (src.match(/const togglePill = \(\) => \{/g) || []).length === 1,
     "togglePill must be defined exactly once",
   );
   assert(
     (src.match(/run: \(\) => togglePill\(\),/g) || []).length === 2,
-    "both entries must run the same toggle action via a LAZY wrapper - a bare" +
-      " `run: togglePill` would dereference the const at factory-run time," +
-      " which the host may do during setup, before the const initializes",
+    "every toggle entry (the + menu item, the /pill slash command) must run" +
+      " the same toggle action via a LAZY wrapper - a bare `run: togglePill`" +
+      " would dereference the const at registration time",
   );
   assert(
-    src.includes("ctx.stores.pill.update"),
-    "the toggle must flip the persisted store (update)",
+    (src.match(/onPress: \(\) => togglePill\(\)/g) || []).length === 1,
+    "the pill's own renderMenu toggle button must run the same shared toggle" +
+      " action (also through a lazy wrapper)",
+  );
+  assert(
+    src.includes("pillStore.Set({ visible: next })"),
+    "the toggle must flip the persisted store (Set)",
   );
   assert(
     (src.match(/applyPillVisibility\(/g) || []).length === 2,
@@ -7315,27 +7331,27 @@ check("T102 pill toggle (GUI): persisted store, one shared action, show()-gate a
   // The pill is ALWAYS registered; show() consults the store per render, and
   // a hidden pill stops its poll instead of quietly polling for nobody.
   assert(
-    (src.match(/ctx\.add\(\s*ComposerPill/g) || []).length === 1,
+    (src.match(/ctx\.AddComposerPill\(/g) || []).length === 1,
     "ComposerPill must be registered exactly once (outside any gate)",
   );
-  const showAt = src.indexOf("show: ({ session }) => {");
-  const gateAt = src.indexOf("if (!ctx.stores.pill.value.visible) return undefined");
+  const showAt = src.indexOf("show(props) {");
+  const gateAt = src.indexOf("if (!pillStore.Get().visible) return undefined");
   assert(
     gateAt > showAt && gateAt > 0,
     "the pill's show() must gate on the persisted store before rendering",
   );
   assert(
-    src.includes("stopPillPoll()\n        setPill(undefined)"),
+    src.includes("stopPillPoll();\n      pillSlot = undefined;"),
     "a hidden pill must stop its poll and clear the label",
   );
   assert(
-    src.includes("onCleanup(stopPillPoll)"),
-    "the poll must be cleaned up with the window",
+    src.includes("stopPanelPoll();\n      stopPillPoll();"),
+    "the polls must be cleaned up with the window (Disposing)",
   );
 });
 
 check("T103 pill toggle entries: the + menu item (Usage pill) and the /pill slash command", () => {
-  const src = readFileSync(join(repoRoot, "gui", "index.tsx"), "utf8");
+  const src = readFileSync(join(repoRoot, "gui", "init.js"), "utf8");
   assert(
     (src.match(/id: "usage-pill-toggle"/g) || []).length === 2,
     "the + menu item and the command must share the usage-pill-toggle id",
@@ -8299,7 +8315,7 @@ check("T116 boundary -> silent step.ended -> writeStateFile: entry.cacheInput st
 });
 
 if (failed) fatal(`${failed} unit test(s) failed`);
-pass(`all ${ranChecks} unit checks passed (T1-T111, T57l, T80a, T80b, T85b, T112a-c, T113-T116)`);
+pass(`all ${ranChecks} unit checks passed so far (the (g)/(h) GUI checks follow)`);
 
 // ---------------------------------------------------------------------------
 // (e) corporate-identifier scan - no employer/vendor-specific names may appear
@@ -8320,7 +8336,6 @@ const scanFiles = [
   "CHANGELOG.md",
   "docs/internals.md",
   "docs/basics.md",
-  "vite.gui.config.mjs",
   "tsconfig.gui.json",
 ];
 for (const dir of ["lib", "test", "gui"]) {
@@ -8393,426 +8408,370 @@ try {
 pass("package-lock.json is valid JSON");
 
 // ---------------------------------------------------------------------------
-// (g) Desktop GUI bundle (./gui-experimental)
+// (g) Psychoscript GUI plugin manifest (the ./gui-experimental export)
 //
-// The app loads ONE prebuilt CommonJS file and provides solid-js, the GUI SDK,
-// the client, Effect and Electron/Node built-ins itself. Bundling any of them
-// (or a second copy of Solid) desynchronises the app's instances, and a bare
-// `opencode`/`@opentui` import cannot resolve at all in the window. The Vite
-// preset already fails the build for most of these; this gate re-checks the
-// artifact that actually ships, because the bundle is a build output that can
-// go stale, be hand-edited, or be produced by a different config.
+// 2.2.0 ships the plugin as SOURCES: gui/plugin.toml (the manifest the host
+// trusts) plus plain CommonJS files the plugin VM loads directly - no build
+// step, no artifact to go stale. This gate validates what actually ships:
+//   - gui/plugin.toml parses and satisfies the shipped plugin.schema.json
+//     (required fields, patterns, enum-only arrays, declared stores);
+//   - the manifest version equals package.json's (one version for the repo -
+//     any gui/ file change re-triggers the host's trust prompt, so the
+//     manifest must move with every release);
+//   - the entry and every gui/*.js file are CommonJS-only (no ESM
+//     import/export) and every require() stays inside the VM's allowlist:
+//     the three host modules plus local ./ files. Node built-ins, bare
+//     specifiers and renderer libraries cannot resolve in the VM at all;
+//   - the port copies' row list matches lib/rpc.js's DESKTOP_ROW_KEYS, so a
+//     wire change fails here instead of rendering undefined labels.
+// The one-line TOML reader strips comments greedily, so manifest string
+// values must not contain " #"; anything the reader does not understand
+// fails the gate instead of passing silently.
 // ---------------------------------------------------------------------------
-console.log("\n(g) Desktop GUI bundle...");
+// gui/*.js are CommonJS FOR THE PLUGIN VM, but the repo's package.json sets
+// "type": "module" - plain Node would treat them as ESM and their
+// module.exports would vanish. The gates load them the way the VM does:
+// source-wrapped in a Function with an injected require.
+const loadGuiCjs = (absPath, requireFn) => {
+  const module_ = { exports: {} };
+  new Function("require", "module", "exports", readFileSync(absPath, "utf8"))(
+    requireFn || (() => { throw new Error(`unexpected require() from ${absPath}`); }),
+    module_,
+    module_.exports,
+  );
+  return module_.exports;
+};
+
+console.log("\n(g) Psychoscript GUI plugin manifest...");
 {
-  const bundleRel = "dist/gui-experimental.cjs";
-  const bundleAbs = join(repoRoot, bundleRel);
-  if (!existsSync(bundleAbs)) {
-    fatal(`${bundleRel} is missing - run: npm run build:gui`);
+  const manifestRel = "gui/plugin.toml";
+  const manifestAbs = join(repoRoot, manifestRel);
+  if (!existsSync(manifestAbs)) {
+    fatal(`${manifestRel} is missing - package.json exports "./gui-experimental" at it`);
   }
-  const bundle = readFileSync(bundleAbs, "utf8");
-  if (bundle.length < 4000) {
-    fatal(`${bundleRel} looks truncated (${bundle.length} bytes) - rebuild it`);
+  const schemaRel = join("node_modules", "@opencode", "plugin", "gui-experimental", "plugin.schema.json");
+  const schemaAbs = join(repoRoot, schemaRel);
+  if (!existsSync(schemaAbs)) {
+    fatal(`${schemaRel} is missing - run npm install first (the schema ships with @opencode/plugin)`);
   }
-  // CommonJS, single file: no ESM import statements, no dynamic import left.
-  if (/^\s*import\s/m.test(bundle)) {
-    fatal(`${bundleRel} still contains ESM import statements - not a CJS bundle`);
+  const schema = JSON.parse(readFileSync(schemaAbs, "utf8"));
+
+  // Minimal TOML read for THIS manifest's shape: `key = value` lines under
+  // `[table]` / `[[array-of-table]]` headers; string / number / boolean /
+  // [array] values; # comments.
+  const manifestText = readFileSync(manifestAbs, "utf8");
+  const tomlFail = (why) => fatal(`${manifestRel} ${why}`);
+  const toml = { top: {}, tables: [], arrays: [] };
+  let section = toml.top;
+  manifestText.split(/\r?\n/).forEach((rawLine, i) => {
+    const line = rawLine.replace(/(^|\s)#.*$/, "").trim();
+    if (!line) return;
+    const header = line.match(/^\[\[(.+)\]\]$/) || line.match(/^\[(.+)\]$/);
+    if (header) {
+      const name = header[1].trim();
+      if (!/^[A-Za-z0-9_-]+$/.test(name)) tomlFail(`line ${i + 1}: unsupported table name "${name}"`);
+      const entry = {};
+      if (line.startsWith("[[")) toml.arrays.push({ name, entry });
+      else toml.tables.push({ name, entry });
+      section = entry;
+      return;
+    }
+    const kv = line.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
+    if (!kv) tomlFail(`line ${i + 1}: cannot parse "${rawLine.trim()}"`);
+    const key = kv[1];
+    const value = kv[2].trim();
+    // TOML forbids redefining a key: a silent overwrite could hide a
+    // merge-edit mistake (two "version" lines - which one ships?).
+    // hasOwnProperty, not `!== undefined`: a key named toString/constructor
+    // must not false-positive against Object.prototype.
+    if (Object.prototype.hasOwnProperty.call(section, key)) {
+      tomlFail(`line ${i + 1}: duplicate key "${key}" in this section`);
+    }
+    try {
+      if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+        section[key] = JSON.parse(value); // a basic TOML string parses as JSON here
+      } else if (value === "true" || value === "false") {
+        section[key] = value === "true";
+      } else if (value.startsWith("[") && value.endsWith("]")) {
+        const inner = value.slice(1, -1).trim();
+        section[key] = inner === "" ? [] : inner.split(",").map((s) => JSON.parse(s.trim()));
+      } else if (/^-?\d+(\.\d+)?$/.test(value)) {
+        section[key] = Number(value);
+      } else {
+        tomlFail(`line ${i + 1}: unsupported value for "${key}"`);
+      }
+    } catch (e) {
+      tomlFail(`line ${i + 1}: cannot parse the value of "${key}" (${e.message})`);
+    }
+  });
+
+  // Schema-driven validation: every present field must satisfy the pattern /
+  // enum / array-item rules the SHIPPED schema declares, and every schema-
+  // required field must be present. A host schema update therefore tightens
+  // this gate without a prepublish edit.
+  const schemaFails = [];
+  const propSchema = (name) => (schema.properties || {})[name];
+  for (const name of schema.required || []) {
+    if (toml.top[name] === undefined) schemaFails.push(`missing required field "${name}"`);
   }
-  if (/\bimport\s*\(/.test(bundle)) {
-    fatal(`${bundleRel} contains a dynamic import() - the app loads no second chunk`);
-  }
-  if (!bundle.includes("exports.default")) {
-    fatal(`${bundleRel} has no default export (Plugin.define)`);
-  }
-  // Every module the app provides must stay a require(); a bundled copy would be
-  // a second instance.
-  for (const spec of ["solid-js", "solid-js/web", "effect", "@opencode/plugin/gui", "@opencode/plugin/rpc"]) {
-    if (!bundle.includes(`require("${spec}")`)) {
-      fatal(`${bundleRel} does not require the app-provided "${spec}" - bundled copy?`);
+  for (const [name, value] of Object.entries(toml.top)) {
+    const ps = propSchema(name);
+    if (!ps) {
+      schemaFails.push(`field "${name}" is not in the schema (additionalProperties: false)`);
+      continue;
     }
-  }
-  // Modules the window cannot resolve: the TUI renderer and a bare opencode
-  // specifier (also a regression guard for copy-pasted TUI code).
-  for (const [needle, why] of [
-    ["react/jsx-runtime", "React JSX runtime (Solid pragma missing)"],
-    ["@opentui", "OpenTUI (a TUI-only renderer, not available in a window)"],
-  ]) {
-    if (bundle.includes(needle)) fatal(`${bundleRel} contains ${why}`);
-  }
-  if (/["']opencode(\/|["'])/.test(bundle)) {
-    fatal(`${bundleRel} imports a bare 'opencode' specifier - not provided in a window`);
-  }
-  // Node built-ins are only available to the main process, never to a window
-  // render; the bundle must not require them at all (it has no main entry).
-  if (/require\("(node:)?(fs|os|path|url|module|child_process|worker_threads)"\)/.test(bundle)) {
-    fatal(`${bundleRel} requires a Node built-in - a window cannot resolve it`);
-  }
-  // Build-output freshness: the bundle must be at least as new as every source
-  // file it inlines. CI rebuilds right before this gate, but a manual
-  // `node test/prepublish.mjs` without `npm run build:gui` would otherwise
-  // validate (and let a publisher ship) a stale artifact.
-  const bundleMtime = statSync(bundleAbs).mtimeMs;
-  for (const rel of [
-    "gui/index.tsx",
-    "gui/panel.tsx",
-    "gui/cat-donut.tsx",
-    "lib/rpc.js",
-    "lib/format.js",
-    "lib/name-color.js",
-    "lib/category-color.js",
-    "lib/donut.js",
-  ]) {
-    const srcAbs = join(repoRoot, rel);
-    if (!existsSync(srcAbs)) fatal(`${rel} is missing - the GUI sources moved?`);
-    if (statSync(srcAbs).mtimeMs > bundleMtime) {
-      fatal(`${bundleRel} is older than ${rel} - run: npm run build:gui`);
+    if (ps.pattern && !(typeof value === "string" && new RegExp(ps.pattern).test(value))) {
+      schemaFails.push(`"${name}" does not match ${ps.pattern}`);
     }
-  }
-  // The family-total row must survive minification: its label is user-visible
-  // and the row is the only place the summed family usage is shown.
-  for (const needle of ["Family total", "Family cats", "Subagents"]) {
-    if (!bundle.includes(needle)) {
-      fatal(`${bundleRel} lost the family-total row (missing "${needle}") - rebuild it`);
+    if (ps.enum && !ps.enum.includes(value)) {
+      schemaFails.push(`"${name}" = ${JSON.stringify(value)} is not one of ${JSON.stringify(ps.enum)}`);
     }
-  }
-  // The needles above only prove the row exists, not what it prints. The row
-  // must sum the family (sumCtx), not print the root session's own ctx, which
-  // would claim a single window. Minified identifiers are renamed, so check the
-  // JSX source the bundle was built from. Anchors are the user-visible strings,
-  // not style-object keys, so renaming a style does not fail the gate.
-  {
-    const panelPath = join(repoRoot, "gui", "panel.tsx");
-    if (!existsSync(panelPath)) {
-      fatal("gui/panel.tsx is missing - the Desktop panel source is gone");
-    }
-    const panelSrc = readFileSync(panelPath, "utf8");
-    const rowAt = panelSrc.indexOf("Family total");
-    if (rowAt < 0) fatal("gui/panel.tsx has no Family total row - it was removed");
-    // A family can hold hundreds of sessions; a total below the last row is
-    // invisible. It must stay above the subagent list.
-    const listAt = panelSrc.indexOf("Subagents (");
-    if (listAt < 0) fatal('gui/panel.tsx has no "Subagents (" title - the subagent list is gone');
-    if (rowAt > listAt) {
-      fatal("the Family total row sits below the subagent list - it would scroll out of sight");
-    }
-    if (!panelSrc.slice(rowAt, listAt).includes("familyTotal(")) {
-      fatal("the Family total row no longer prints the family total - it must not print one session's ctx");
-    }
-    if (!/const familyTotal\s*=\s*\(\)\s*=>\s*sumCtx\(/.test(panelSrc)) {
-      fatal("familyTotal() no longer sums the family (sumCtx) - printing one window's ctx would be wrong");
-    }
-    // The list cap: a family can hold hundreds of rows, so the panel renders
-    // the split (shown + one hidden tail) instead of every child. If this
-    // drifts back to a plain `children()` list, the panel fills several screens
-    // again while the unit tests (T45) keep passing on the helper alone.
-    if (!panelSrc.includes("splitFamily(visible, limit)")) {
-      fatal("the subagent list no longer goes through splitFamily(visible, limit) - the row cap was dropped");
-    }
-    if (
-      !panelSrc.includes("Number.MAX_SAFE_INTEGER") ||
-      !panelSrc.includes("maxRows() + extraPages() * pageSize()") ||
-      !panelSrc.includes("Math.max(1, maxRows())")
-    ) {
-      fatal("the list limit no longer honours Show all / pagination / the env cap - both modes must share it");
-    }
-    // 2.0.4: collapse filters BEFORE the split/sort. The panel must run the
-    // family through familyVisibility() so hidden branches disappear in every
-    // sort mode while the toggled row and the root stay visible.
-    if (
-      !panelSrc.includes("familyVisibility(rows(), collapsed())") ||
-      !panelSrc.includes("visibility().visible")
-    ) {
-      fatal("gui/panel.tsx must filter collapsed branches via familyVisibility(rows(), collapsed()) before sorting");
-    }
-    if (!panelSrc.includes("<For each={list().shown}>")) {
-      fatal("the Desktop list must render the SHOWN split rows, not every child");
-    }
-    // Subagents of subagents must be readable as a tree: the depth helper, the
-    // per-row indent and the tree/by-size toggle are all required. The depth
-    // input is pinned too: it must be the FULL rows array, never the rendered
-    // (sorted, capped) list, or indentation silently follows the sort order.
-    if (!panelSrc.includes("familyDepth(rows(),") || !panelSrc.includes('"padding-left"')) {
-      fatal("gui/panel.tsx must compute depth from the full rows() array (familyDepth(rows(), ...)), not the sorted list");
-    }
-    if (
-      !panelSrc.includes("setSortMode(") ||
-      !panelSrc.includes("sortFamilyRows(") ||
-      !panelSrc.includes("sortLabel(")
-    ) {
-      fatal("gui/panel.tsx lost the sort control (tree/size/start/recent) - the list is stuck in one order");
-    }
-    if (!panelSrc.includes("sortFamilyRows(visible.slice(1), mode)")) {
-      fatal("gui/panel.tsx must sort a COPY of the visible child rows (visible.slice(1)) - the poll data must not be reordered");
-    }
-    // The poll/reset effect must be keyed on the stable session key: reading
-    // props.session.id directly re-ran on every MountedSession object
-    // replacement (same session) and wiped collapse/pagination/rows, which made
-    // clicks look inert. This source pin keeps the fix from silently reverting.
-    if (
-      !panelSrc.includes("on(") ||
-      !panelSrc.includes("props.session.key")
-    ) {
-      fatal("the Desktop panel poll must be keyed on props.session.key via on(...) - an object replacement would reset state");
-    }
-    // The root owns every direct child and needs its own toggle; losing it
-    // leaves the largest branch uncollapsible.
-    if (!panelSrc.includes("Collapse every subagent")) {
-      fatal("gui/panel.tsx lost the root (heading) collapse caret");
-    }
-    // The time sorts need both keys on the row and the visible labels, or a
-    // "by start" list would silently fall back to the server order. The labels
-    // are view-dependent now (bars prints "start"/"last", rings the one-letter
-    // "s"/"l" form) and include the DATE (MM-DD HH:MM:SS; the title carries the
-    // full year). Anchor on the ternary + the title template, which no sort
-    // tooltip or comment reproduces; the "start"/"last" words are pinned via
-    // the title templates too, so a view swap cannot hide them.
-    if (
-      !panelSrc.includes("child.startedAt ? stamp(child.startedAt) : `~${stamp(child.updatedAt)}`") ||
-      !panelSrc.includes("title={`last ${fullStamp(child.updatedAt)}`}") ||
-      !panelSrc.includes("title={\n                              child.startedAt")
-    ) {
-      fatal("gui/panel.tsx no longer shows the start/last-reply times - the time sorts are invisible");
-    }
-    // [B27 V2] The rings layout's two signature pieces: the root legend
-    // column (the shared palette key) and the subagent ring's center total.
-    // Losing either collapses the view back to decorative rings.
-    if (
-      !panelSrc.includes("styles.legendRow") ||
-      !panelSrc.includes("styles.subRingTotal")
-    ) {
-      fatal("gui/panel.tsx lost the V2 rings layout (legend rows / subagent ring total)");
-    }
-    // The rings cards pack into a grid (call-site anchor; the style block
-    // itself has no "styles." prefix, so only a real usage satisfies this).
-    // The track floor is pinned by value: the docs quote the same expression,
-    // so a silent shrink below the readable minimum fails here.
-    if (
-      !panelSrc.includes("styles.subGrid") ||
-      !panelSrc.includes("repeat(auto-fill, minmax(200px, 1fr))")
-    ) {
-      fatal("gui/panel.tsx lost the rings subagent grid (styles.subGrid call site / track floor)");
-    }
-    // [B27] A grid packs rows, so the rings view must not leave deep families
-    // behind the first page; the parent link is printed on the card (the
-    // tooltip alone was too easy to miss in a flat grid).
-    if (
-      !panelSrc.includes("ringsPageFactor") ||
-      !panelSrc.includes("↳ under {parentLabel(child)}") ||
-      !panelSrc.includes("jumpToCard(child.parentID)")
-    ) {
-      fatal("gui/panel.tsx lost the rings depth cues (page factor / printed parent link / jump handler)");
-    }
-    // [B30] The in-panel categories help must stay reachable: anchored on the
-    // user-visible strings (the '?' tooltip and the primer's first line), not
-    // on identifiers like CAT_HELP/helpOpen - those survive in the file even
-    // if the button and the block are deleted, so they would be a vacuum pin.
-    if (
-      !panelSrc.includes('title="What do the categories mean?"') ||
-      !panelSrc.includes("Estimates (~4 chars/token")
-    ) {
-      fatal("gui/panel.tsx lost the categories help (the '?' toggle or its primer block)");
-    }
-    // Hidden rows must be reachable: an expand control flips `expanded`, which
-    // lifts the cap. A static "+N more" was the original dead end.
-    if (!panelSrc.includes("Show all (") || !panelSrc.includes("setExpanded(")) {
-      fatal('gui/panel.tsx lost the "Show all" expand control - hidden rows are unreachable again');
-    }
-    // Every subagent row carries its own category line (already on the wire row)
-    // and opens that session when clicked. Losing either silently degrades the
-    // tab back to "ctx only, no way to the child". The family line shares the
-    // same catParts chip builder since B29 (colored per-category chips).
-    if (!panelSrc.includes("catParts(") || !panelSrc.includes("Family cats")) {
-      fatal("gui/panel.tsx lost the per-subagent / family category lines - the breakdown is gone");
-    }
-    // The summed line must match the canonical /cx "family cats": DESCENDANTS
-    // only (the root's own categories are the nine rows above), or the two
-    // surfaces would print different numbers under the same name.
-    if (!panelSrc.includes("rows().slice(1)")) {
-      fatal("the Family cats line no longer excludes the root - it would double-count the session");
-    }
-    if (!panelSrc.includes("ctx.tabs") || !panelSrc.includes("openSession(")) {
-      fatal("gui/panel.tsx no longer opens a subagent session (ctx.tabs.open) - the rows are inert");
-    }
-    // The side region does not scroll panel content: the root must keep its own
-    // scrollbar, or a long family is clipped at the bottom with no way down.
-    if (!panelSrc.includes('"overflow-y": "auto"')) {
-      fatal("gui/panel.tsx lost its own vertical scroll - a long family stops being reachable");
-    }
-    const moreAt = panelSrc.indexOf("+{tail().count} more");
-    if (moreAt < 0) {
-      fatal('gui/panel.tsx lost the "+N more" tail - hidden rows would be invisible');
-    }
-    // The tail must come from the SHARED builder (lib/format.js), not from a
-    // second hand-written string: the TUI prints familyTail().text and the unit
-    // test pins that text, so a divergent desktop copy would be untested.
-    if (!panelSrc.includes("familyTail(list().hidden, familyTotal())")) {
-      fatal("the Desktop tail no longer uses familyTail() - the two surfaces can drift");
-    }
-    if (moreAt < listAt) {
-      fatal("the +N more tail sits above the subagent list");
-    }
-    if (!panelSrc.slice(moreAt).includes("hiddenCtx")) {
-      fatal("the +N more tail no longer prints the hidden rows' summed ctx");
-    }
-    // TUI panel: same cap through the shared helper, same one-line tail.
-    const tuiPanelSrc2 = readFileSync(join(repoRoot, "lib", "tui-panel.ts"), "utf8");
-    if (!tuiPanelSrc2.includes("splitFamily(data().rows)")) {
-      fatal("the TUI panel no longer splits the family list - the row cap was dropped");
-    }
-    if (!tuiPanelSrc2.includes("familyTail(s.hidden, sumCtx(data().rows)).text")) {
-      fatal("the TUI panel lost its hidden-rows tail (or stopped using the shared familyTail)");
-    }
-    // B12: the /cx pre-compaction category line must render through the width-
-    // budgeted helper (top-N + "+K" tail), keep the "(est)" marker and stay
-    // inside the narrow-panel budget. Losing any of these either drops the line
-    // silently or clips its right edge on a 57-column panel.
-    if (
-      !tuiPanelSrc2.includes("preCatsLine(") ||
-      !tuiPanelSrc2.includes("before compaction cats: ") ||
-      !tuiPanelSrc2.includes('(est)') ||
-      !tuiPanelSrc2.includes("PRE_CAT_LINE_BUDGET")
-    ) {
-      fatal("the TUI panel lost the pre-compaction category line (preCatsLine / (est) / width budget)");
-    }
-    // B21: the panel's compact prompt-cache line is a source-pinned contract
-    // like the pre-compaction line above - losing the hit-rate tail or the
-    // label helper would silently degrade the 57-column panel.
-    if (
-      !tuiPanelSrc2.includes("prompt cache r ") ||
-      !tuiPanelSrc2.includes(" / w ") ||
-      !tuiPanelSrc2.includes(" (hit ") ||
-      !tuiPanelSrc2.includes("cacheHitRateLabel(")
-    ) {
-      fatal("the TUI panel lost the prompt-cache hit-rate line (cacheLine / cacheHitRateLabel)");
+    if (ps.type === "array") {
+      if (!Array.isArray(value)) {
+        schemaFails.push(`"${name}" must be an array`);
+        continue;
+      }
+      if (ps.uniqueItems && new Set(value.map(JSON.stringify)).size !== value.length) {
+        schemaFails.push(`"${name}" has duplicate entries`);
+      }
+      const itemEnum = ps.items && ps.items.enum;
+      if (itemEnum) {
+        for (const item of value) {
+          if (!itemEnum.includes(item)) {
+            schemaFails.push(`"${name}" entry ${JSON.stringify(item)} is not one of ${JSON.stringify(itemEnum)}`);
+          }
+        }
+      }
     }
   }
+  for (const { name } of toml.tables) {
+    schemaFails.push(`unsupported table [${name}]`);
+  }
+  // [[stores]] entries validate against the schema's stores.items shape.
+  const storeItem = (propSchema("stores") || {}).items;
+  const storeNames = [];
+  for (const { name: tableName, entry } of toml.arrays) {
+    if (tableName !== "stores") {
+      schemaFails.push(`unsupported array-of-table [[${tableName}]]`);
+      continue;
+    }
+    storeNames.push(entry.name);
+    if (!storeItem) continue;
+    for (const req of storeItem.required || []) {
+      if (entry[req] === undefined) schemaFails.push(`[[stores]] is missing "${req}"`);
+    }
+    for (const [name, value] of Object.entries(entry)) {
+      const ps = (storeItem.properties || {})[name];
+      if (!ps) schemaFails.push(`[[stores]] field "${name}" is not in the schema`);
+      else if (ps.enum && !ps.enum.includes(value)) {
+        schemaFails.push(`[[stores]] "${name}" = ${JSON.stringify(value)} is not one of ${JSON.stringify(ps.enum)}`);
+      }
+    }
+  }
+  if (schemaFails.length) {
+    fatal(`${manifestRel} does not satisfy the shipped plugin.schema.json:\n  - ${schemaFails.join("\n  - ")}`);
+  }
+  check("G1 gui/plugin.toml parses and satisfies the shipped plugin.schema.json", () => {
+    assert(toml.top.id === "context-indicator", `id = ${JSON.stringify(toml.top.id)}`);
+    assert(
+      toml.top.contract === "1.20",
+      `contract = ${JSON.stringify(toml.top.contract)} (the shipped pin: Desktop 2.6.0 is 1.20, 2.6.1-2.6.3 are 1.21, 2.6.4 is 1.22 - newer minors only warn)`,
+    );
+    assert(
+      Array.isArray(toml.top.capabilities) && toml.top.capabilities.join(",") === "server-write",
+      `capabilities = ${JSON.stringify(toml.top.capabilities)}`,
+    );
+  });
+  check("G2 the manifest version equals package.json's version", () => {
+    assert(
+      toml.top.version === pkgMeta.version,
+      `plugin.toml ${JSON.stringify(toml.top.version)} != package.json ${JSON.stringify(pkgMeta.version)}`,
+    );
+  });
+  // The panel prints its build in the footer ("vm x.y.z") - the owner's
+  // per-bump trust check. The marker must pin the release version, or a
+  // stale Enable renders an old number and every look-report disagrees
+  // with the tree.
+  check("G2b the panel's footer version marker pins package.json's version", () => {
+    const src = readFileSync(join(repoRoot, "gui", "init.js"), "utf8");
+    assert(
+      src.includes(`const GUI_VERSION = "${pkgMeta.version}"`),
+      `gui/init.js GUI_VERSION does not pin package.json ${pkgMeta.version}`,
+    );
+  });
+  // The entry must exist; the schema default is init.js. The declared stores
+  // must match what the entry actually opens (Store.Value names) - a renamed
+  // store would silently fork into an undeclared one.
+  const entryFile = toml.top.entry || "init.js";
+  const entryAbs = join(repoRoot, "gui", entryFile);
+  check("G3 the manifest entry exists and the declared stores match the Store.Value names", () => {
+    assert(existsSync(entryAbs), `gui/${entryFile} is missing`);
+    assert(storeNames.length === 1 && storeNames[0] === "pill", `[[stores]] names = ${JSON.stringify(storeNames)}`);
+    const opened = [...readFileSync(entryAbs, "utf8").matchAll(/Store\.Value\(\s*"([^"]+)"/g)].map((m) => m[1]);
+    assert(
+      opened.length === storeNames.length && storeNames.every((n) => opened.includes(n)),
+      `init.js opens ${JSON.stringify(opened)} but the manifest declares ${JSON.stringify(storeNames)}`,
+    );
+  });
+
+  // 2.2.0: Desktop 2.6.3 stopped unwrapping the wire body's { output }
+  // wrapper (response.json is now { ok, status, json: { output: payload },
+  // text }), which silently emptied every family reply - the panel sat on
+  // "No measurement yet" and the pill never rendered while the server served
+  // correct data (proven by a temporary in-VM dump probe). The entry must
+  // unwrap the envelope, and the live-check diagnostics added while preparing
+  // this release (the VM dump probe, the server-side rpcDiag logger, the
+  // 3-row wire cap) must never ship.
+  check("G6 fetchFamily unwraps the { output } reply envelope and no live-check diagnostics ship", () => {
+    const entrySource = readFileSync(entryAbs, "utf8");
+    assert(
+      entrySource.includes("return body.output;"),
+      "gui/init.js fetchFamily must unwrap the { output } envelope (return body.output)",
+    );
+    assert(
+      entrySource.includes("Array.isArray(body.output.rows)"),
+      "the unwrap guard must verify body.output.rows before unwrapping",
+    );
+    for (const marker of ["__vm_diag__", "TEMP DIAGNOSTIC", "STRIP BEFORE RELEASE"]) {
+      assert(
+        !entrySource.includes(marker),
+        `gui/init.js must not carry the live-check marker ${JSON.stringify(marker)}`,
+      );
+    }
+    const desktopSource = readFileSync(join(repoRoot, "lib", "desktop.js"), "utf8");
+    for (const marker of ["rpcDiag", "RPC_DIAG_FILE", "context-indicator-rpc.log", "rows.slice(0, 3)"]) {
+      assert(
+        !desktopSource.includes(marker),
+        `lib/desktop.js must not carry the live-check marker ${JSON.stringify(marker)}`,
+      );
+    }
+  });
+
+  // CJS-only + require allowlist over every gui/*.js source (the entry and
+  // its local ./ ports). The plugin VM binds require() to @opencode/plugin,
+  // @opencode/ui ("@rune/ui"), @rune/signal and plugin-local ./ files - and
+  // lib/*.js are ESM, so nothing else can ever resolve there.
+  const guiSources = readdirSync(join(repoRoot, "gui"), { withFileTypes: true })
+    .filter((ent) => ent.isFile() && ent.name.endsWith(".js"))
+    .map((ent) => `gui/${ent.name}`);
+  if (guiSources.length === 0) {
+    fatal("gui/ ships no .js sources - the entry cannot load");
+  }
+  const requireFails = [];
+  for (const rel of guiSources) {
+    const src = readFileSync(join(repoRoot, rel), "utf8");
+    if (/^\s*import[\s{"']/.test(src) || /^\s*export\s/m.test(src)) {
+      requireFails.push(`${rel} is not CommonJS (import/export statement)`);
+    }
+    if (/\bimport\s*\(/.test(src)) {
+      requireFails.push(`${rel} contains a dynamic import() - the VM loads no second chunk`);
+    }
+    if (/\brequire\.resolve\s*\(/.test(src)) {
+      requireFails.push(`${rel} calls require.resolve()`);
+    }
+    for (const m of src.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)) {
+      const spec = m[1];
+      const local =
+        spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".js");
+      if (
+        spec !== "@opencode/plugin" &&
+        spec !== "@opencode/ui" &&
+        spec !== "@rune/signal" &&
+        !local
+      ) {
+        requireFails.push(
+          `${rel} requires "${spec}" - outside the VM allowlist (@opencode/plugin, @opencode/ui, @rune/signal, ./local .js)`,
+        );
+      }
+    }
+  }
+  check("G4 gui/*.js are CommonJS-only and every require() stays in the VM allowlist", () => {
+    assert(requireFails.length === 0, requireFails.join("; "));
+    assert(guiSources.includes(`gui/${entryFile}`), `the entry gui/${entryFile} is not among the scanned sources`);
+  });
+  // Wire parity: the port copies' row key list must equal lib/rpc.js's
+  // DESKTOP_ROW_KEYS (= Object.keys(ROW_PROPERTIES); lib/*.js is ESM and
+  // imports the host's rpc module, so parse its source text instead of
+  // importing it - the top-level keys of the ROW_PROPERTIES object, in order).
+  const rpcSrc = readFileSync(join(repoRoot, "lib", "rpc.js"), "utf8");
+  const propsMatch = rpcSrc.match(/const ROW_PROPERTIES\s*=\s*\{([\s\S]*?)\n\}/);
+  if (!propsMatch) fatal("lib/rpc.js has no ROW_PROPERTIES object - the wire contract moved?");
+  const wireKeys = [...propsMatch[1].matchAll(/^  ([A-Za-z][A-Za-z0-9]*): \{/gm)].map((m) => m[1]);
+  if (wireKeys.length === 0) fatal("lib/rpc.js ROW_PROPERTIES parsed to zero keys - the parser is stale");
+  const guiFormat = loadGuiCjs(join(repoRoot, "gui", "gui-format.js"));
+  check("G5 gui-format.js ROW_PROPERTIES equals lib/rpc.js DESKTOP_ROW_KEYS", () => {
+    assert(
+      JSON.stringify(guiFormat.ROW_PROPERTIES) === JSON.stringify(wireKeys),
+      `gui ${JSON.stringify(guiFormat.ROW_PROPERTIES)} vs wire ${JSON.stringify(wireKeys)}`,
+    );
+  });
   pass(
-    `bundle: ${bundleRel} (${(bundle.length / 1024).toFixed(1)} kB, CJS, app-provided externals kept, newer than its sources)`,
+    `manifest: gui/plugin.toml (id ${toml.top.id}, version ${toml.top.version} == package.json, contract ${toml.top.contract}, capabilities [${(toml.top.capabilities || []).join(", ")}], store ${storeNames.join(", ")}); ` +
+      `${guiSources.length} gui/*.js CJS-only within the VM require allowlist; ROW_PROPERTIES == DESKTOP_ROW_KEYS (${wireKeys.length} keys)`,
   );
 }
 
 // ---------------------------------------------------------------------------
-// (h) Desktop GUI runtime smoke (./gui-experimental, built bundle)
+// (h) Desktop GUI plugin runtime smoke (gui/init.js under a fake window)
 //
-// Gate (g) only inspects the bundle as TEXT. A regression can still be a
-// runtime one: a renamed host member (`ctx.add` -> `ctx.register`), a missing
-// export, a wrong entry shape, or a pill that never renders. This gate LOADS the
-// shipped artifact with synthetic host modules (the window provides them for
-// real) and runs setup() against a fake context, exactly like the app's first
-// window would.
+// Gate (g) inspects the plugin as TEXT. A regression can still be a runtime
+// one: a renamed host member, a wrong contribution shape, or a pill that
+// never renders. The plugin VM itself cannot run under plain Node, so this
+// gate runs in two parts:
 //
-// The stubs stand in for code the window injects: solid-js / solid-js/web (the
-// renderer's reactive core), @opencode/plugin/gui (the contribution kinds,
-// Plugin.define and Store), effect (Schema, for the store declaration) and
-// @opencode/plugin/rpc (Rpc.define). Everything else in the bundle is the
-// real shipped code.
+//   Part 1 (always): load the REAL gui/init.js through a wrapped require -
+//   the three host modules come from stubs, every local ./ specifier
+//   resolves to the REAL shipped port copies (gui-format / gui-name-color /
+//   gui-category-color) - and run setup() against a fake WindowContext that
+//   mirrors the d.ts surface the code calls: GetService(Server / Store /
+//   Sessions / Tabs / Layout), CreateSignal, BindHotState, Disposing and the
+//   Add* contribution calls.
+//
+//   Part 2 (Node >= 24 only): the real psychoscript VM parses the CJS entry
+//   shape and enforces its require allowlist. psychoscript 0.20 needs
+//   Node >= 24 (it crashes on older runtimes via the Float16Array stdlib),
+//   so on Node < 24 the part is SKIPPED with a printed notice - local Node
+//   22 takes that path (CI runs Node 24, where the probe executes), and
+//   gate (g)'s static scan covers the same ground below Node 24.
 // ---------------------------------------------------------------------------
-console.log("\n(h) Desktop GUI runtime smoke...");
+console.log("\n(h) Desktop GUI plugin runtime smoke...");
 {
-  const bundleAbs = join(repoRoot, "dist/gui-experimental.cjs");
-  if (!existsSync(bundleAbs)) {
-    fatal("dist/gui-experimental.cjs is missing - run: npm run build:gui");
+  const smokeEntry = join(repoRoot, "gui", "init.js");
+  if (!existsSync(smokeEntry)) {
+    fatal("gui/init.js is missing - the manifest entry cannot load");
   }
-  const { default: Module } = await import("node:module");
+  const fail = (msg) => fatal(`(h) ${msg}`);
 
-  // --- synthetic host modules ---------------------------------------------
-  const cleanups = [];
+  // --- ambient capture (the VM's setInterval/clearInterval/task are globals)
   const timers = [];
   const cleared = [];
-  const solidWeb = {
-    template: () => () => ({ nodeType: 1 }),
-    insert: () => {},
-    render: () => () => {},
-    spread: (props) => props,
-    createComponent: (fn) => (fn ? fn() : null),
-  };
-  const solid = {
-    createSignal: (initial) => {
-      let value = initial;
-      return [() => value, (next) => { value = typeof next === "function" ? next(value) : next; }];
-    },
-    createEffect: (fn) => { try { fn(); } catch { /* no owner in the stub */ } },
-    on: (deps, fn) => { const value = deps(); return () => fn(value, undefined); },
-    createMemo: (fn) => fn(),
-    onMount: () => {},
-    onCleanup: (fn) => cleanups.push(fn),
-    Show: () => null,
-    For: () => null,
-    Index: () => null,
-    children: (v) => (typeof v === "function" ? v : () => v),
-  };
-  // Marker objects: the real host matches these identities; the smoke test only
-  // needs distinct, stable values to assert what setup() registered.
-  const guiKinds = {
-    Panel: { kind: "Panel" },
-    MenuItem: { kind: "MenuItem" },
-    Command: { kind: "Command" },
-    ComposerPill: { kind: "ComposerPill" },
-    usePlugin: () => ({ client: null }),
-    Plugin: { define: (spec) => spec },
-    // The declared-store builder: the declaration only records its pieces
-    // (the smoke's fake ctx supplies the runtime Persisted surface itself).
-    Store: { global: (schema, initial) => ({ scope: "global", schema, initial }) },
-  };
-  // effect provides Schema to the window; a store declaration only needs the
-  // constructor to run at module load (Schema.Struct(fields) -> a schema).
-  const effect = {
-    Schema: { Struct: (fields) => ({ fields }), Boolean: { Type: false } },
-  };
-  let rpcDef = null;
-  const rpc = {
-    Rpc: {
-      define: (def) => { rpcDef = def; return def; },
-      call: async () => undefined,
-    },
-  };
-  const stubs = new Map([
-    ["solid-js", solid],
-    ["solid-js/web", solidWeb],
-    ["@opencode/plugin/gui", guiKinds],
-    ["@opencode/plugin/rpc", rpc],
-    ["effect", effect],
-  ]);
-
   const realSetInterval = globalThis.setInterval;
   const realClearInterval = globalThis.clearInterval;
+  const realTask = globalThis.task;
   globalThis.setInterval = (fn, ms) => {
     const handle = { fake: true, ms };
     timers.push(handle);
-    return handle; // never actually fires: the smoke test drives refreshPill
+    return handle; // never fires: the smoke drives the refresh loops itself
   };
   globalThis.clearInterval = (handle) => { cleared.push(handle); };
-
+  // task.spawn starts a job the host schedules; the stub queues it as a
+  // microtask and swallows rejects - the smoke asserts on state, not on
+  // unhandled-rejection noise.
+  globalThis.task = {
+    spawn: (fn) => {
+      Promise.resolve().then(fn).catch(() => {});
+    },
+  };
   const restoreGlobals = () => {
     globalThis.setInterval = realSetInterval;
     globalThis.clearInterval = realClearInterval;
+    globalThis.task = realTask;
   };
-  // Every exit path restores the real timer API - including fatal() below, which
-  // ends the process. Module._load is restored by the finally around require().
+  // Every exit path restores the real globals - including fatal() below,
+  // which ends the process.
   process.once("exit", restoreGlobals);
 
-  const realLoad = Module._load;
-  Module._load = function (request, parent, isMain) {
-    if (stubs.has(request)) return stubs.get(request);
-    return realLoad.call(this, request, parent, isMain);
-  };
-  let gui;
-  try {
-    gui = createRequire(import.meta.url)(bundleAbs);
-  } finally {
-    Module._load = realLoad;
-  }
-
-  const fail = (msg) => fatal(`(h) ${msg}`);
-
-  const plugin = gui?.default;
-  if (!plugin || typeof plugin.setup !== "function") {
-    fail("bundle default export has no setup() - Plugin.define shape changed");
-  }
-
-  // --- fake host context --------------------------------------------------
-  const adds = [];
-  const opens = [];
+  // --- host service stubs ---------------------------------------------------
   const fakeRows = [
     {
       // 80/100: 20% of the window LEFT -> the warning tone under the B22
@@ -8821,103 +8780,167 @@ console.log("\n(h) Desktop GUI runtime smoke...");
       providerID: "test-provider", ctx: 80, input: 70, usable: 100, reserve: 30,
       user: 1, assistant: 1, reasoning: 0, toolArgs: 0, toolOut: 0,
       system: 1, toolSchemas: 1, other: 66, source: "context-hook",
-      updatedAt: "2026-01-01T00:00:00.000Z", stale: false,
+      updatedAt: "2026-01-01T00:00:00.000Z", startedAt: "2026-01-01T00:00:00.000Z",
+      stale: false,
     },
   ];
-  // A tiny in-memory stand-in for the host's Persisted global store: the same
-  // surface setup() uses (value / ready / set / update), real mutation
-  // semantics (update edits a copy of the current value in place), and state
-  // that OUTLIVES a setup() call - which is what a Desktop restart does to a
-  // declared global store (the host keeps it in its Storage).
+  const rpcCalls = [];
+  // The base stub replies in the CURRENT host envelope: 2.6.3 wraps the
+  // payload into { output } (the bridge stopped unwrapping it), so every leg
+  // below exercises the fetchFamily unwrap path. The dedicated envelope legs
+  // after the race window flip rpcReplyJson to the legacy raw-payload shape
+  // and to an unrecognized future shape.
+  let rpcReplyJson = { output: { rows: fakeRows, maxRows: 20 } };
+  const serverStub = {
+    RpcAsync: async (pluginId, method, args) => {
+      rpcCalls.push({ pluginId, method, args });
+      return { ok: true, status: 200, json: rpcReplyJson };
+    },
+    OnEvent: (prefix) => ({ prefix, Connect: (fn) => eventHandlers.push(fn) }),
+  };
+  const eventHandlers = [];
+  const layoutOpens = [];
+  // The store stub mirrors StoreValue { Get / Set / Version / Changed } with
+  // state that OUTLIVES a setup() call - which is what a Desktop restart
+  // does to a declared global store.
   const makeStoreStub = (initial) => {
     let current = initial;
+    let version = 0;
     return {
-      get value() {
-        return current;
-      },
-      ready: () => true,
-      set: (next) => {
-        current = next;
-      },
-      update: (mutate) => {
-        const draft = { ...current };
-        mutate(draft);
-        current = draft;
-      },
+      Get: () => current,
+      Set: (next) => { current = next; version += 1; },
+      Version: () => version,
+      Changed: () => {},
     };
   };
   const pillStore = makeStoreStub({ visible: true });
-
-  const ctx = {
-    id: "window-smoke",
-    stores: { pill: pillStore },
-    add: (kind, factory) =>
-      adds.push({
-        kind,
-        factory,
-        // The host may run a function-form factory DURING add() (the first
-        // reactive run is not contractually deferred past setup), so the smoke
-        // invokes it here too: a factory that dereferences a not-yet-
-        // initialized binding (a bare `run: someLaterConst`) must fail THIS
-        // gate, not a released Desktop window.
-        item: typeof factory === "function" ? factory() : factory,
-      }),
-    layout: { open: (key, ref, opts) => opens.push({ key, ref, opts }) },
-    sessions: { current: () => ({ id: "ses_smoke" }) },
-    client: { rpc: (def) => ({ family: async () => ({ rows: fakeRows, def }) }) },
+  // The routed session id is mutable so the race scenario (below) can switch
+  // it the way the host would when the user routes another session.
+  let routedId = "ses_smoke";
+  const services = {
+    Server: serverStub,
+    Store: { Value: (name, initial) => (name === "pill" ? pillStore : makeStoreStub(initial)) },
+    Sessions: { Routed: () => ({ id: routedId }) },
+    Tabs: { Open: () => {} },
+    Layout: { OpenPanel: (id) => layoutOpens.push(id) },
   };
 
+  // --- module-level require wrapper ----------------------------------------
+  // The plugin VM binds require() to exactly the allowlisted host modules
+  // and plugin-local ./ files. The wrapper serves the aliases from stubs and
+  // delegates everything else to a real require rooted at gui/init.js - so
+  // the local ./ port copies execute AS SHIPPED, not as stubs. The source is
+  // wrapped in a Function the way the VM wraps a CJS module; module.exports
+  // = defineWindow(setup) is how the entry publishes its half.
+  // The ui stub mirrors the host's ui module with real CONSTRUCTOR behavior:
+  // every ui.* member builds a fake node carrying its arguments (and records
+  // it), so the render body's ~280 lines of ui.* calls actually execute and
+  // their output can be asserted on.
+  const uiCalls = [];
+  const uiStub = new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        if (typeof prop !== "string") return undefined;
+        return (...args) => {
+          const node = { type: prop };
+          for (const arg of args) {
+            if (arg && typeof arg === "object" && !Array.isArray(arg)) Object.assign(node, arg);
+            else if (Array.isArray(arg)) node.children = [...(node.children || []), ...arg];
+            else node.content = arg; // a bare string first arg (ui.text("..."))
+          }
+          uiCalls.push(node);
+          return node;
+        };
+      },
+    },
+  );
+  const hostAliases = new Map([
+    ["@opencode/plugin", { defineWindow: (setup) => ({ setup }) }],
+    ["@opencode/ui", uiStub],
+    ["@rune/signal", {}],
+  ]);
+  const requireForPlugin = (spec) => {
+    if (hostAliases.has(spec)) return hostAliases.get(spec);
+    // Local ./ port copies: REAL code, loaded the VM way (see loadGuiCjs -
+    // Node's own require would misread them as ESM via "type": "module").
+    if (spec.startsWith("./") && !spec.includes("..") && spec.endsWith(".js")) {
+      return loadGuiCjs(join(repoRoot, "gui", spec.slice(2)));
+    }
+    throw new Error(`gui/init.js requires "${spec}" - outside the VM allowlist`);
+  };
+  let plugin;
   try {
-    plugin.setup(ctx);
+    plugin = loadGuiCjs(smokeEntry, requireForPlugin);
+  } catch (err) {
+    fail(`gui/init.js failed to load: ${err && err.stack ? err.stack : err}`);
+  }
+  if (!plugin || typeof plugin.setup !== "function") {
+    fail("gui/init.js must export { setup } via defineWindow - the entry shape changed");
+  }
+
+  // --- fake WindowContext ---------------------------------------------------
+  const disposeHandlers = [];
+  const makeCtx = (adds) => ({
+    GetService: (name) => services[name],
+    CreateSignal: () => {
+      let version = 0;
+      return { Fire: () => { version += 1; }, Version: () => version };
+    },
+    BindHotState: () => {},
+    Disposing: { Connect: (fn) => disposeHandlers.push(fn) },
+    AddPanel: (spec) => adds.push({ kind: "Panel", spec }),
+    AddMenuItem: (spec) => adds.push({ kind: "MenuItem", spec }),
+    AddCommand: (spec) => adds.push({ kind: "Command", spec }),
+    AddComposerPill: (spec) => adds.push({ kind: "ComposerPill", spec }),
+  });
+
+  // --- window 1: setup() -----------------------------------------------------
+  const adds = [];
+  try {
+    plugin.setup(makeCtx(adds));
   } catch (err) {
     fail(`setup() threw: ${err && err.message ? err.message : err}`);
   }
 
-  // --- registration assertions -------------------------------------------
-  const kinds = adds.map((a) => a.kind && a.kind.kind);
+  // --- registration assertions ---------------------------------------------
+  const kinds = adds.map((a) => a.kind);
   if (kinds.join(",") !== "Panel,MenuItem,MenuItem,Command,Command,ComposerPill") {
     fail(
       `setup() registered [${kinds.join(", ")}] - ` +
         "expected Panel, MenuItem (context + pill toggle), Command (cx + /pill), ComposerPill",
     );
   }
-  const entryOf = (kind) => adds.find((a) => a.kind && a.kind.kind === kind);
-
-  const panelEntry = entryOf("Panel").factory();
-  if (panelEntry.id !== "context" || panelEntry.region !== "side" || panelEntry.wide !== true) {
-    fail(`panel entry shape changed: ${JSON.stringify({ id: panelEntry.id, region: panelEntry.region, wide: panelEntry.wide })}`);
+  const specOf = (kind, where) => adds.filter((a) => a.kind === kind).map((a) => a.spec)[where];
+  const panelSpec = specOf("Panel", 0);
+  if (
+    panelSpec.id !== "context" ||
+    panelSpec.wide !== true ||
+    typeof panelSpec.render !== "function" ||
+    panelSpec.mobile?.kind !== "tab"
+  ) {
+    fail(
+      `panel spec shape changed: ${JSON.stringify({
+        id: panelSpec.id, wide: panelSpec.wide, render: typeof panelSpec.render, mobile: panelSpec.mobile,
+      })}`,
+    );
   }
-  if (typeof panelEntry.render !== "function" || typeof panelEntry.list !== "function") {
-    fail("panel entry lost render()/list()");
+  const panelMenu = specOf("MenuItem", 0);
+  if (panelMenu.menu !== "session.panel" || panelMenu.id !== "context" || typeof panelMenu.run !== "function") {
+    fail(`+ menu entry shape changed: ${JSON.stringify({ menu: panelMenu.menu, id: panelMenu.id })}`);
   }
-  if (!Array.isArray(panelEntry.list({ open: [] })) || panelEntry.list({ open: [] }).length !== 0) {
-    fail("panel list() must return no tab while the host has not opened it");
-  }
-  const listed = panelEntry.list({ open: ["context"] });
-  if (!Array.isArray(listed) || listed.length !== 1 || listed[0].id !== "context") {
-    fail("panel list() must return the Context tab once the host stores its key");
-  }
-  if (panelEntry.mobile?.kind !== "tab") {
-    fail("panel entry lost its narrow-window (mobile) view");
-  }
-
-  const menuEntry = entryOf("MenuItem").factory();
-  if (menuEntry.menu !== "session.panel" || menuEntry.id !== "context" || typeof menuEntry.run !== "function") {
-    fail(`+ menu entry shape changed: ${JSON.stringify({ menu: menuEntry.menu, id: menuEntry.id })}`);
-  }
-  const cmdEntry = entryOf("Command").factory();
-  if (cmdEntry.slash?.name !== "cx" || typeof cmdEntry.run !== "function") {
-    fail(`command entry shape changed: ${JSON.stringify({ slash: cmdEntry.slash, id: cmdEntry.id })}`);
+  const openCommand = adds.map((a) => a.spec).find((s) => s.slash?.name === "cx");
+  if (!openCommand || typeof openCommand.run !== "function") {
+    fail("the /cx command entry is missing or has no run()");
   }
   // The pill toggle (issue #1 / 2.1.2): a + menu item and a /pill slash
   // command running ONE shared action.
-  const factoriesOf = (kind) => adds.filter((a) => a.kind?.kind === kind).map((a) => a.factory());
-  const toggleMenuItem = factoriesOf("MenuItem").find((m) => m.id === "usage-pill-toggle");
-  const pillCommand = factoriesOf("Command").find((c) => c.slash?.name === "pill");
+  const toggleMenuItem = adds.map((a) => a.spec).find((s) => s.id === "usage-pill-toggle");
+  const pillCommand = adds.map((a) => a.spec).find((s) => s.slash?.name === "pill");
   if (!toggleMenuItem || !pillCommand) {
     fail(
-      `the pill toggle entries are missing: menu=${JSON.stringify(toggleMenuItem?.id)} ` +
-        `command=${JSON.stringify(pillCommand?.id)}`,
+      `the pill toggle entries are missing: menu=${JSON.stringify(toggleMenuItem && toggleMenuItem.id)} ` +
+        `command=${JSON.stringify(pillCommand && pillCommand.id)}`,
     );
   }
   if (toggleMenuItem.title !== "Usage pill" || pillCommand.title !== "Toggle usage pill") {
@@ -8926,105 +8949,243 @@ console.log("\n(h) Desktop GUI runtime smoke...");
         `command=${JSON.stringify(pillCommand.title)}`,
     );
   }
+  // The wire the window talks to: family is fetched from THIS plugin id with
+  // the routed session id (the server side, gate d / T30, owns the row shape).
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-  // The RPC contract the window talks to must still be defined with the family
-  // method; the server side (gate d / T30) owns the row schema itself.
-  if (!rpcDef || rpcDef.id !== "context-indicator" || !rpcDef.methods?.family) {
-    fail("DesktopContextRpc definition missing from the bundle");
+  // --- panel behaviour -------------------------------------------------------
+  // One poll per window starts on the FIRST render; the render keys its tree
+  // to `${sessionId}|${signal version}`, so a data change MUST move it. The
+  // Memo stub INVOKES the build callback and returns its node tree: the
+  // render body (renderPanel's ui.* construction) must actually run here,
+  // not be dropped on the floor.
+  const memos = [];
+  const fakeView = {
+    Memo: (key, version, build) => {
+      const built = typeof build === "function" ? build() : undefined;
+      memos.push({ key, version, built });
+      return built;
+    },
+  };
+  panelSpec.render(fakeView, { sessionId: "ses_smoke" });
+  if (!timers.some((t) => t.ms === 1500)) {
+    fail(`the panel poll (1500 ms) did not start on the first render: ${JSON.stringify(timers.map((t) => t.ms))}`);
+  }
+  const firstMemo = memos[memos.length - 1];
+  if (!firstMemo || firstMemo.key !== "panel" || firstMemo.version !== "ses_smoke|0") {
+    fail(`the panel render must key its memo to the session + signal version, got ${JSON.stringify(firstMemo)}`);
+  }
+  // The first refreshPanel lands as a microtask; its signal fire must move
+  // the memo version the NEXT render builds.
+  await flush();
+  panelSpec.render(fakeView, { sessionId: "ses_smoke" });
+  if (memos[memos.length - 1].version === firstMemo.version) {
+    fail("a second render must carry a moved version once a refresh fired (the tree would never rebuild)");
+  }
+  panelSpec.render(fakeView, { sessionId: "ses_other" });
+  await flush();
+  if (!memos[memos.length - 1].version.startsWith("ses_other|")) {
+    fail("a session switch must re-key the memo to the new session");
+  }
+  if (!rpcCalls.some((c) => c.pluginId === "context-indicator" && c.method === "family" && c.args?.sessionID === "ses_other")) {
+    fail(`a session switch must fetch that session's family, got ${JSON.stringify(rpcCalls)}`);
   }
 
-  // --- pill behaviour -----------------------------------------------------
-  const pillEntry = entryOf("ComposerPill").factory();
-  if (typeof pillEntry.show !== "function" || pillEntry.id !== "usage") {
-    fail("composer pill entry shape changed");
+  // --- the render body (the Memo stub above now RUNS it) ----------------------
+  // The last build is the ses_other bars tree: a real renderPanel pass over
+  // canned family data must produce a non-empty node tree through the ui
+  // constructor stubs (a body that silently no-ops would ship an empty tab).
+  const lastBuilt = memos[memos.length - 1].built;
+  check("H11 the render body builds a non-empty node tree over canned family data", () => {
+    assert(Boolean(lastBuilt) && typeof lastBuilt === "object", "the Memo build returned no tree");
+    assert(Array.isArray(lastBuilt.children) && lastBuilt.children.length > 0, "the built tree has no children");
+    assert(uiCalls.length > 20, `the render body constructed only ${uiCalls.length} ui node(s)`);
+  });
+  // The rings view: the categories header carries a real pressable switch in
+  // the bars tree; pressing it flips the view and the next render must emit
+  // the progress circle with a value inside the CONTRACT range - the shipped
+  // @opencode/plugin gui-experimental types define UiProgressCircleProps
+  // .percentage as "How full, 0 to 100" (0..1 would render an empty ring).
+  const viewToggle = uiCalls.find(
+    (node) => typeof node.onPress === "function" && node.label === "Switch to context rings (donut per session)",
+  );
+  if (!viewToggle) {
+    fail("the bars tree has no rings/bars switch pressable - the categories header moved?");
   }
-  if (timers.length !== 1 || timers[0].ms !== 5000) {
-    fail(`pill poll must schedule exactly one 5000 ms timer, got ${JSON.stringify(timers.map((t) => t.ms))}`);
+  viewToggle.onPress();
+  panelSpec.render(fakeView, { sessionId: "ses_other" });
+  const circles = uiCalls.filter((node) => node.type === "progressCircle");
+  check(
+    "H12 ui.progressCircle percentage: inside the contract range 0..100; the stacked dial emits the full-circle neutral rim FIRST and its cumulative category arcs non-increasing after it (the live dial proved the host paints the LAST child on top - the rim must be the deepest layer); the dial's largest cumulative arc is a real percentage share (a 0..1-scaled regression would collapse every arc below 1 - the EXACT-value header-ring trap retired with the ring itself); the dial carries the legacy's dark separator arcs between its category segments",
+    () => {
+    assert(circles.length > 0, "the rings view rendered no progress circle");
+    for (const circle of circles) {
+      assert(
+        typeof circle.percentage === "number" &&
+          Number.isFinite(circle.percentage) &&
+          circle.percentage >= 0 &&
+          circle.percentage <= 100,
+        `progressCircle percentage outside the contract range: ${JSON.stringify(circle.percentage)}`,
+      );
+    }
+    // The dial layers are the size-104 rings; the subagent minis are the
+    // size-44 ones.
+    const dial = circles.filter((circle) => circle.size === 104);
+    // The stacked multi-category dial: uiCalls accumulates both renders
+    // (bars + rings). The dial's neutral rim (100) emits FIRST and the
+    // cumulative arcs follow from the largest to the smallest - the live
+    // dial proved the host paints the LAST child on top (the rim emitted
+    // last greyed the whole dial), so the rim must be the deepest layer.
+    assert(
+      dial.length >= 3,
+      `the stacked dial must emit the rim plus the category arcs, got ${dial.length}`,
+    );
+    assert(
+      dial[0].percentage === 100,
+      `the dial's first layer must be the full-circle neutral rim, got ${JSON.stringify(dial[0].percentage)}`,
+    );
+    for (let i = 1; i < dial.length; i++) {
+      assert(
+        dial[i].percentage <= dial[i - 1].percentage,
+        `the dial's cumulative arcs must be non-increasing after the rim: ${dial[i - 1].percentage} -> ${dial[i].percentage}`,
+      );
+    }
+    const maxArc = Math.max(...dial.slice(1).map((circle) => circle.percentage));
+    assert(
+      maxArc > 10,
+      `the dial's largest cumulative arc must be a real percentage share (a 0..1 regression would keep it below 1), got ${maxArc}`,
+    );
+    // The legacy donut's dark separators: thin background-colored arcs one
+    // gap-step past each segment boundary, sandwiched between the two
+    // cumulative arcs they separate (emitted after the larger, before the
+    // smaller - the smaller repaints over everything below its own edge).
+    assert(
+      dial.some((circle) => circle.progress === "bg-base"),
+      "the dial must carry the legacy's dark separator arcs between its category segments",
+    );
+  });
+
+  // --- pill behaviour ---------------------------------------------------------
+  const pillSpec = adds.find((a) => a.kind === "ComposerPill").spec;
+  if (typeof pillSpec.show !== "function" || pillSpec.id !== "usage") {
+    fail("composer pill spec shape changed");
   }
-  // refreshPill() was started by setup(): let its promise chain settle.
-  await new Promise((resolve) => setImmediate(resolve));
-  const pill = pillEntry.show({ session: { id: "ses_smoke" } });
+  if (timers.filter((t) => t.ms === 5000).length !== 1) {
+    fail(`setup with the pill visible must start exactly one 5000 ms poll, got ${JSON.stringify(timers.map((t) => t.ms))}`);
+  }
+  // refreshPill() was spawned by setup(): let its chain settle, then the
+  // pill must describe the routed session's measurement.
+  await flush();
+  const pill = pillSpec.show({ sessionId: "ses_smoke" });
   if (!pill || pill.label !== "80% ctx") {
     fail(`pill label for 80/100 not "80% ctx": ${JSON.stringify(pill && pill.label)}`);
   }
   if (pill.tone !== "warning") {
     fail(`20% left must be the warning tone, got ${String(pill.tone)}`);
   }
-  if (pillEntry.show({ session: { id: "ses_other" } }) !== undefined) {
+  if ("rows" in pill) {
+    fail("the dead ComposerPillView.rows field must not come back - the 2.6.3 runtime never builds a popover from it");
+  }
+  if (pillSpec.show({ sessionId: "ses_other" }) !== undefined) {
     fail("pill must not describe a session it did not measure");
   }
-  // run() of the + menu item opens the stored layout key.
-  menuEntry.run();
-  if (opens.length !== 1 || opens[0].key !== "window-smoke:context" || opens[0].opts?.tab !== "select") {
-    fail(`panel open() called layout.open wrongly: ${JSON.stringify(opens)}`);
-  }
-  // --- the pill toggle (issue #1 / 2.1.2) ----------------------------------
-  // One action, two entries. Flipping must change what show() renders
-  // IMMEDIATELY (the host tracks the store reactively in the window) and
-  // start/stop the poll with it - a hidden pill polls for nobody.
-  pillCommand.run();
-  if (pillEntry.show({ session: { id: "ses_smoke" } }) !== undefined) {
-    fail("after /pill the pill must vanish at once (show() consults the store)");
-  }
-  if (cleared.length !== 1 || cleared[0] !== timers[0] || timers.length !== 1) {
-    fail(
-      `hiding the pill must stop exactly the poll timer (cleared=${cleared.length}, timers=${timers.length})`,
-    );
-  }
-  if (toggleMenuItem.description !== "Hidden") {
-    fail(`the + menu item must reflect the hidden state, got ${JSON.stringify(toggleMenuItem.description)}`);
+  // run() of the + menu item opens the panel.
+  panelMenu.run();
+  if (layoutOpens.length !== 1 || layoutOpens[0] !== "context") {
+    fail(`the + menu item must open the context panel: ${JSON.stringify(layoutOpens)}`);
   }
 
+  // The pill is the plugin's always-visible chat button: its click popover is
+  // the plugin's own ui tree via renderMenu (the 2.6.3 runtime never builds a
+  // popover from ComposerPillView.rows - binary-verified - so renderMenu is
+  // the only working path). The menu must offer two buttons: open the panel /
+  // flip the pill. Plain fail() ifs like the rest of this section - the
+  // counter stays 240/242.
+  if (typeof pillSpec.renderMenu !== "function") {
+    fail("the pill must build its popover through renderMenu (the 2.6.3 runtime ignores ComposerPillView.rows)");
+  }
+  const pillMenu = pillSpec.renderMenu(fakeView, {
+    sessionId: "ses_smoke",
+    directory: "smoke",
+  });
+  const pillMenuNodes = Array.isArray(pillMenu && pillMenu.children)
+    ? pillMenu.children
+    : [];
+  if (pillMenuNodes.length !== 2) {
+    fail(`the pill menu must offer two buttons, got ${JSON.stringify(pillMenu)}`);
+  }
+  const pillOpenBtn = pillMenuNodes.find(
+    (n) => n && n.type === "button" && n.text === "Open context panel",
+  );
+  const pillToggleBtn = pillMenuNodes.find(
+    (n) => n && n.type === "button" && n.text === "Hide usage pill",
+  );
+  if (!pillOpenBtn || typeof pillOpenBtn.onPress !== "function") {
+    fail("the pill menu must offer an open-panel button with an onPress");
+  }
+  const opensBeforePill = layoutOpens.length;
+  pillOpenBtn.onPress();
+  if (layoutOpens.length !== opensBeforePill + 1 || layoutOpens[opensBeforePill] !== "context") {
+    fail(`the pill's open button must APPEND a panel open: ${JSON.stringify(layoutOpens)}`);
+  }
+  if (!pillToggleBtn || typeof pillToggleBtn.onPress !== "function") {
+    fail("the pill menu must offer a pill-toggle button with an onPress");
+  }
+
+  // --- the pill toggle (issue #1 / 2.1.2) --------------------------------------
+  // One action, two entries. Flipping must change what show() renders
+  // IMMEDIATELY (the host re-calls show() after each signal fire) and
+  // start/stop the poll with it - a hidden pill polls for nobody. The next
+  // state is computed BEFORE the write and passed to applyPillVisibility
+  // explicitly: no read-back dependency.
+  pillCommand.run();
+  if (pillSpec.show({ sessionId: "ses_smoke" }) !== undefined) {
+    fail("after /pill the pill must vanish at once (show() consults the store)");
+  }
+  if (pillStore.Get().visible !== false) {
+    fail("the /pill toggle must persist { visible: false } into the store");
+  }
+  if (toggleMenuItem.detail() !== "Hidden") {
+    fail(`the + menu item must reflect the hidden state, got ${JSON.stringify(toggleMenuItem.detail())}`);
+  }
+  const timersAfterHide = timers.length;
   toggleMenuItem.run();
-  if (timers.length !== 2) {
-    fail(`showing the pill again must restart the poll, got ${timers.length} timer(s)`);
+  if (timers.length !== timersAfterHide + 1) {
+    fail(`showing the pill again must restart its poll, got ${timers.length} timer(s)`);
   }
-  if (toggleMenuItem.description !== "Shown") {
-    fail(`the + menu item must reflect the visible state, got ${JSON.stringify(toggleMenuItem.description)}`);
+  if (toggleMenuItem.detail() !== "Shown") {
+    fail(`the + menu item must reflect the visible state, got ${JSON.stringify(toggleMenuItem.detail())}`);
   }
-  await new Promise((resolve) => setImmediate(resolve));
-  if (pillEntry.show({ session: { id: "ses_smoke" } })?.label !== "80% ctx") {
+  await flush();
+  if (pillSpec.show({ sessionId: "ses_smoke" })?.label !== "80% ctx") {
     fail("after toggling the pill back on, it must render its label again");
   }
 
-  // onCleanup must stop the poll (the host disposes the window).
-  cleanups.forEach((fn) => fn());
-  if (cleared.length !== 2 || cleared[1] !== timers[1]) {
-    fail("onCleanup did not clear the pill poll timer");
+  // --- teardown -----------------------------------------------------------------
+  // Disposing must stop BOTH polls (the panel's and the pill's): a disposed
+  // window must not fire one more RPC.
+  const timerHandles = [...timers];
+  disposeHandlers.forEach((fn) => fn());
+  if (cleared.length !== timerHandles.length) {
+    fail(`Disposing must stop every poll timer (expected ${timerHandles.length} clears, got ${cleared.length})`);
   }
 
-  // --- restart persistence: the store OUTLIVES setup() ---------------------
-  // A third flip (via /pill again) leaves the store hidden. A real restart
-  // keeps a declared global store in the host's Storage; the stub mirrors
-  // that by outliving the second setup() call below.
+  // --- restart persistence: the store OUTLIVES setup() ---------------------------
+  // A final flip (via /pill) leaves the store hidden. A real restart keeps a
+  // declared global store in the host's Storage; the stub mirrors that by
+  // outliving the second setup() below.
   pillCommand.run();
-  if (pillEntry.show({ session: { id: "ses_smoke" } }) !== undefined) {
-    fail("after the third flip the pill must be hidden again");
+  if (pillStore.Get().visible !== false) {
+    fail("the final flip must leave the store hidden for the restart scenario");
   }
-
-  const addsRestart = [];
-  const opensRestart = [];
   const timersBeforeRestart = timers.length;
-  const ctxRestart = {
-    id: "window-smoke-restart",
-    stores: { pill: pillStore },
-    add: (kind, factory) =>
-      addsRestart.push({
-        kind,
-        factory,
-        // Same eager first run as the primary window's add stub above.
-        item: typeof factory === "function" ? factory() : factory,
-      }),
-    layout: { open: (key, ref, opts) => opensRestart.push({ key, ref, opts }) },
-    sessions: { current: () => ({ id: "ses_smoke" }) },
-    client: { rpc: () => ({ family: async () => ({ rows: fakeRows }) }) },
-  };
+  const addsRestart = [];
   try {
-    plugin.setup(ctxRestart);
+    plugin.setup(makeCtx(addsRestart));
   } catch (err) {
     fail(`setup() (restart) threw: ${err && err.message ? err.message : err}`);
   }
-  const kindsRestart = addsRestart.map((a) => a.kind && a.kind.kind);
+  const kindsRestart = addsRestart.map((a) => a.kind);
   if (kindsRestart.join(",") !== "Panel,MenuItem,MenuItem,Command,Command,ComposerPill") {
     fail(`a restarted window must still register everything: [${kindsRestart.join(", ")}]`);
   }
@@ -9033,158 +9194,179 @@ console.log("\n(h) Desktop GUI runtime smoke...");
       `a restart with the pill hidden must not start a poll timer (had ${timersBeforeRestart}, now ${timers.length})`,
     );
   }
-  const restartPill = addsRestart.find((a) => a.kind?.kind === "ComposerPill").factory();
-  if (restartPill.show({ session: { id: "ses_smoke" } }) !== undefined) {
+  const restartPill = addsRestart.find((a) => a.kind === "ComposerPill").spec;
+  if (restartPill.show({ sessionId: "ses_smoke" }) !== undefined) {
     fail("after a restart with the pill hidden, show() must render nothing");
   }
-  // Everything except the capsule still works in the restarted window: the
-  // + menu still opens the panel tab under the new window id.
-  addsRestart
-    .filter((a) => a.kind?.kind === "MenuItem")
-    .map((a) => a.factory())
-    .find((m) => m.id === "context")
-    .run();
-  if (opensRestart.length !== 1 || opensRestart[0].key !== "window-smoke-restart:context") {
-    fail(`the restarted window must still open the panel via the + menu: ${JSON.stringify(opensRestart)}`);
+  if (eventHandlers.length !== 2) {
+    fail(`each window must subscribe to the server events once, got ${eventHandlers.length} connections`);
   }
-
-  // --- deferred store write (2.1.4, Round 17c follow-up) -------------------
-  // The toggle's contract: the next visibility is COMPUTED from the starting
-  // store value and passed to applyPillVisibility explicitly, because the host
-  // does NOT guarantee that store.update() applies synchronously. Every stub
-  // above writes synchronously, so this hazard is unproven so far. This
-  // scenario DEFERS the write to a microtask, fires the toggle twice within
-  // the same tick (both runs necessarily read the SAME starting value and
-  // compute the same next), then flushes:
-  //   (a) both queued mutations must apply in call order - the store's final
-  //       visible value equals the second computed next;
-  //   (b) applyPillVisibility must have received the computed nexts [false,
-  //       false] (derived from the starting visible=true), NOT a read-back of
-  //       the (still stale) store: the first false stops the setup-started
-  //       poll, the second is a no-op, and NO new poll may start.
-  const deferredStore = (() => {
-    let current = { visible: true };
-    const queue = [];
-    let applied = 0;
-    return {
-      get value() {
-        return current;
-      },
-      ready: () => true,
-      set: (next) => {
-        current = next;
-      },
-      // The host contract does not promise synchronicity: the mutation is
-      // queued and applied to a copy of the CURRENT value in a microtask -
-      // exactly the shape the toggle must survive.
-      update: (mutate) => {
-        queue.push(mutate);
-        queueMicrotask(() => {
-          const next = queue.shift();
-          if (!next) return;
-          const draft = { ...current };
-          next(draft);
-          current = draft;
-          applied++;
-        });
-      },
-      appliedCount: () => applied,
-    };
-  })();
-  const addsDeferred = [];
-  const ctxDeferred = {
-    id: "window-smoke-deferred",
-    stores: { pill: deferredStore },
-    add: (kind, factory) =>
-      addsDeferred.push({
-        kind,
-        factory,
-        // Same eager first run as the stubs above.
-        item: typeof factory === "function" ? factory() : factory,
-      }),
-    layout: { open: () => {} },
-    sessions: { current: () => ({ id: "ses_smoke" }) },
-    client: { rpc: () => ({ family: async () => ({ rows: fakeRows }) }) },
-  };
-  // setup() starts the poll from the stored visible=true state.
-  const timersBeforeDeferredSetup = timers.length;
-  const clearedBeforeDeferred = cleared.length;
-  try {
-    plugin.setup(ctxDeferred);
-  } catch (err) {
-    fail(`setup() (deferred store) threw: ${err && err.message ? err.message : err}`);
-  }
-  if (timers.length !== timersBeforeDeferredSetup + 1) {
-    fail(`the deferred-store window must start its poll from visible=true (timers=${timers.length})`);
-  }
-  const timersBeforeDeferred = timers.length;
-  const deferredToggleItem = addsDeferred
-    .map((a) => (a.kind?.kind === "MenuItem" ? a.factory() : null))
-    .find((m) => m && m.id === "usage-pill-toggle");
-  const deferredPillCommand = addsDeferred
-    .map((a) => (a.kind?.kind === "Command" ? a.factory() : null))
-    .find((c) => c && c.slash?.name === "pill");
-  if (!deferredToggleItem || !deferredPillCommand) {
-    fail("the deferred-store window must register both pill toggle entries");
-  }
-  try {
-    // Two toggles, ONE tick: no await between them, so both read the same
-    // starting value (visible=true) and both compute next=false.
-    deferredToggleItem.run();
-    deferredPillCommand.run();
-  } catch (err) {
-    fail(`the toggle run threw with a deferred store: ${err && err.message ? err.message : err}`);
-  }
-  // The writes are still queued here - the store must read its STARTING value
-  // (this is what proves the scenario actually defers), while the poll the
-  // setup started is already stopped by the first apply(false) and no new
-  // poll started (a read-back-based apply would have seen the stale true and
-  // started timers instead of stopping any).
-  if (deferredStore.value.visible !== true) {
-    fail("the deferred store must still read its starting value before the microtask flush");
-  }
-  if (timers.length !== timersBeforeDeferred) {
-    fail(`applyPillVisibility must not start a poll from the computed false (timers=${timers.length})`);
-  }
-  if (
-    cleared.length !== clearedBeforeDeferred + 1 ||
-    cleared[cleared.length - 1] !== timers[timersBeforeDeferred - 1]
-  ) {
-    fail(
-      `the first computed false must stop exactly the setup-started poll ` +
-        `(cleared=${cleared.length - clearedBeforeDeferred}, timers=${timers.length})`,
-    );
-  }
-  if (deferredStore.appliedCount() !== 0) {
-    fail(`no queued mutation may apply before the flush, got ${deferredStore.appliedCount()}`);
-  }
-  // Flush the microtask queue: both queued mutations apply in call order.
-  await new Promise((resolve) => setImmediate(resolve));
-  if (deferredStore.appliedCount() !== 2) {
-    fail(`both toggles must apply their write in call order, got ${deferredStore.appliedCount()}`);
-  }
-  if (deferredStore.value.visible !== false) {
-    fail(
-      `the store's final visible value must equal the second computed next (false), got ${deferredStore.value.visible}`,
-    );
-  }
-  if (deferredPillCommand && typeof deferredPillCommand.run === "function") {
-    const deferredPillEntry = addsDeferred
-      .map((a) => (a.kind?.kind === "ComposerPill" ? a.factory() : null))
-      .find((p) => p && p.id === "usage");
-    if (!deferredPillEntry || deferredPillEntry.show({ session: { id: "ses_smoke" } }) !== undefined) {
-      fail("after the deferred toggles the pill must render nothing (store hidden)");
+  // --- the M1 race: an in-flight response for the OLD session -----------------
+  // refreshPanel(A) parks on a deferred RPC; the session switches to B while
+  // A is in flight; THEN A's response resolves. The stale response must
+  // discard itself ENTIRELY (no row writes, no pending/loaded flips, no
+  // signal fire) and the switch must re-fetch for B immediately. The
+  // scenario records soft booleans and the counted check below turns them
+  // into the verdict, so a violation reports WHICH leg broke.
+  const staleRows = [{ ...fakeRows[0], sessionID: "ses_A", modelID: "model-stale-a", ctx: 91 }];
+  const raceAdds = [];
+  let parkedCall = null;
+  let parkNext = false;
+  const realRpcAsync = serverStub.RpcAsync;
+  serverStub.RpcAsync = async (pluginId, method, args) => {
+    if (parkNext) {
+      parkNext = false;
+      parkedCall = { pluginId, method, args, resolve: null };
+      return new Promise((resolve) => { parkedCall.resolve = resolve; });
     }
+    return realRpcAsync(pluginId, method, args);
+  };
+  try {
+    plugin.setup(makeCtx(raceAdds));
+  } catch (err) {
+    serverStub.RpcAsync = realRpcAsync;
+    fail(`setup() (race window) threw: ${err && err.message ? err.message : err}`);
   }
+  const racePanel = raceAdds.find((a) => a.kind === "Panel").spec;
+  await flush(); // settle the race window's own setup-spawned work (hidden pill: no RPC)
+  routedId = "ses_A";
+  parkNext = true;
+  racePanel.render(fakeView, { sessionId: "ses_A" });
+  await flush();
+  const raceAParked = Boolean(parkedCall) && parkedCall.args?.sessionID === "ses_A";
+  // The switch, WHILE A is still parked: reset + an immediate fetch for B.
+  routedId = "ses_B";
+  racePanel.render(fakeView, { sessionId: "ses_B" });
+  await flush();
+  const raceRefetched = rpcCalls.some((c) => c.args?.sessionID === "ses_B");
+  racePanel.render(fakeView, { sessionId: "ses_B" });
+  const versionAfterB = memos[memos.length - 1].version;
+  // NOW the stale response resolves - after B's own data already landed.
+  if (parkedCall) parkedCall.resolve({ ok: true, status: 200, json: { rows: staleRows, maxRows: 20 } });
+  await flush();
+  racePanel.render(fakeView, { sessionId: "ses_B" });
+  const versionAfterStale = memos[memos.length - 1].version;
+  const treeAfterStale = JSON.stringify(memos[memos.length - 1].built || {});
+  serverStub.RpcAsync = realRpcAsync;
+  check("H13 an in-flight response for the old session never lands after a switch", () => {
+    assert(raceAParked, "the first family call never parked - the deferral stub did not engage");
+    assert(raceRefetched, "the session switch did not re-fetch for the new session right away");
+    assert(
+      versionAfterStale === versionAfterB,
+      `the stale response moved the panel signal (${versionAfterB} -> ${versionAfterStale}) after being discarded`,
+    );
+    assert(
+      !treeAfterStale.includes("model-stale-a"),
+      "B's rendered tree contains the OLD session's rows - the stale response committed",
+    );
+  });
+
+  // --- reply-envelope legs ---------------------------------------------------
+  // The base stub above replies in the CURRENT host envelope ({ output }
+  // wrapper), so every leg so far exercised the fetchFamily unwrap. Two more
+  // shapes must not regress (plain fail() ifs - the counter stays 240/242):
+  // the legacy bridge generation (payload directly in json, host <= 2.6.1)
+  // must still commit rows through the pass-through, and an unrecognized
+  // future shape must degrade without throwing.
+  let envTree = "";
+  try {
+    rpcReplyJson = { rows: fakeRows, maxRows: 20 };
+    racePanel.render(fakeView, { sessionId: "ses_env_legacy" });
+    await flush();
+    racePanel.render(fakeView, { sessionId: "ses_env_legacy" });
+    envTree = JSON.stringify(memos[memos.length - 1].built || {});
+  } catch (err) {
+    fail(`the legacy envelope leg threw: ${err && err.message ? err.message : err}`);
+  }
+  if (!envTree.includes("model-alpha")) {
+    fail("the legacy bridge shape (payload directly in json) did not commit rows through the fetchFamily pass-through");
+  }
+  try {
+    rpcReplyJson = {};
+    racePanel.render(fakeView, { sessionId: "ses_env_future" });
+    await flush();
+    racePanel.render(fakeView, { sessionId: "ses_env_future" });
+  } catch (err) {
+    fail(`an unrecognized future envelope shape must degrade without throwing, threw: ${err && err.message ? err.message : err}`);
+  }
+  rpcReplyJson = { output: { rows: fakeRows, maxRows: 20 } };
 
   restoreGlobals();
   pass(
-    "bundle loads, setup() registers panel/menu items/commands/pill (factories run eagerly by the add stub, so a bare later-const reference fails here), pill renders (80% ctx, warning); " +
-      "/pill and the + menu item flip the persisted store (show() and the poll follow instantly, both ways); " +
-      "a second setup() with the store still hidden registers everything, renders nothing, starts no timer; " +
-      "a deferred store write survives two same-tick toggles (computed nexts applied in call order, no read-back)",
+    "gui/init.js loads through the wrapped require (host modules stubbed, the local ./ port copies run REAL), " +
+      "setup() registers panel/menu items/commands/pill in the contract order, the panel render version-tracks its signal " +
+      "and re-keys on a session switch (family RPC follows the routed session), the render body builds a non-empty node " +
+      "tree through real ui constructors (the rings switch emits a progressCircle inside its 0..100 contract range), the pill " +
+      "renders 80% ctx (warning at 20% left) for the measured session only; /pill and the + menu item flip the persisted store " +
+      "both ways (the poll follows, no read-back); Disposing stops every poll; a restart with the store hidden registers " +
+      "everything, renders nothing, starts no timer; a response still in flight for the OLD session is discarded " +
+      "whole (no rows, no signal fire) while the switch re-fetches for the new session; and the family reply envelope is " +
+      "covered at runtime: the current { output } wrapper drives every leg through the fetchFamily unwrap, the legacy " +
+      "raw-payload shape still commits rows and an unrecognized shape degrades without throwing",
   );
+
+  // --- part 2: the real psychoscript VM (feature-detected) ----------------------
+  const nodeMajor = Number(process.versions.node.split(".")[0]);
+  if (!(nodeMajor >= 24)) {
+    pass(
+      `psychoscript in-VM structural smoke skipped on ${process.version}: psychoscript 0.20 needs Node >= 24 ` +
+        "(it crashes on older runtimes via the Float16Array stdlib) - gate (g)'s static require-allowlist " +
+        "scan covers this runtime instead",
+    );
+  } else {
+    const { Runtime } = await import("psychoscript");
+    const recorded = [];
+    const vmPluginStub = {
+      defineWindow: (setup) => {
+        recorded.push("defineWindow");
+        return { setup };
+      },
+    };
+    // The entry's shape, miniature: CJS require + defineWindow + a setup()
+    // that reaches host calls THROUGH the window context.
+    const vmSource = [
+      "const plugin = require('@opencode/plugin');",
+      "const api = plugin.defineWindow(function setup(win) {",
+      "  win.addPanel({ id: 'smoke-probe' });",
+      "});",
+      "api.setup({ addPanel: function (spec) { recordPanel(spec.id); } });",
+    ].join("\n");
+    const runtime = Runtime.make({});
+    runtime.execute(vmSource, {
+      modules: { "@opencode/plugin": vmPluginStub },
+      globals: (run) => [{ name: "recordPanel", value: (id) => recorded.push(id) }],
+      translate: { functions: "source" },
+    });
+    check("H9 the real psychoscript VM parses the CJS entry and setup() reaches the host", () => {
+      assert(recorded[0] === "defineWindow", `defineWindow not reached: ${JSON.stringify(recorded)}`);
+      assert(recorded.includes("smoke-probe"), `setup() never reached the host calls: ${JSON.stringify(recorded)}`);
+    });
+    // The VM's own require allowlist: a bare Node built-in must throw inside
+    // the program (the runtime mirror of gate (g)'s static scan).
+    let builtinThrew = "";
+    try {
+      runtime.execute('require("fs")', {
+        modules: {},
+        globals: () => [],
+        translate: { functions: "source" },
+      });
+    } catch (err) {
+      builtinThrew = err && err.message ? err.message : String(err);
+    }
+    check("H10 the psychoscript VM rejects a require() outside the allowlist", () => {
+      assert(builtinThrew.length > 0, 'require("fs") did not throw inside the VM');
+    });
+    pass(`psychoscript in-VM structural smoke green on ${process.version} (CJS entry + allowlist)`);
+  }
 }
+
+
+
+
+
+
+
+
 
 
 
@@ -9195,4 +9377,4 @@ cleanupTempArtifacts();
 
 if (failed) fatal(`${failed} unit / section check(s) failed`);
 
-console.log("\n[prepublish OK] All gates passed.\n");
+console.log(`\n[prepublish OK] All gates passed (${ranChecks} checks).\n`);

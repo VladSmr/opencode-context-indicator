@@ -1,6 +1,6 @@
 {
   "name": "opencode-context-indicator",
-  "version": "2.1.4",
+  "version": "2.2.0",
   "description": "Real-time context-window usage for OpenCode: per-category token breakdown, /context-diff, a zero-LLM /cx panel with per-session cost and a searchable family-session picker, a TUI sidebar, and an experimental Desktop panel. Dual V1 + V2 plugin entry.",
   "type": "module",
   "license": "MIT",
@@ -8,13 +8,13 @@
     ".": "./index.js",
     "./tui": "./tui.ts",
     "./rpc": "./lib/rpc.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "index.js",
     "lib/",
     "tui.ts",
-    "dist/",
+    "gui/",
     "docs/",
     "README.md",
     "CHANGELOG.md",
@@ -67,19 +67,17 @@
     }
   },
   "devDependencies": {
-    "@opencode/plugin": "2.6.1",
+    "@opencode/plugin": "2.6.4",
     "@opentui/core": "0.9.18",
     "@opentui/solid": "0.9.18",
     "@types/node": "26.6.3",
     "esbuild": "^0.28.2",
     "node-pty": "^1.1.0",
+    "psychoscript": "^0.20.0",
     "solid-js": "^1.9.12",
-    "typescript": "5.9.3",
-    "vite": "^8.3.5",
-    "vite-plugin-solid": "^2.11.14"
+    "typescript": "5.9.3"
   },
   "scripts": {
-    "build:gui": "vite build --config vite.gui.config.mjs",
     "test:types": "tsc --noEmit && tsc -p tsconfig.gui.json --noEmit",
     "test:prepublish": "node test/prepublish.mjs",
     "test:e2e": "node test/e2e-tui.mjs --full",
@@ -87,6 +85,6 @@
     "test:drift": "node test/drift-watch.mjs",
     "test:drift:strict": "node test/drift-watch.mjs --strict",
     "test:audit": "npm audit --omit=dev --audit-level=moderate",
-    "prepublishOnly": "npm run build:gui && node test/prepublish.mjs && node test/e2e-tui.mjs --full"
+    "prepublishOnly": "node test/prepublish.mjs && node test/e2e-tui.mjs --full"
   }
 }

@@ -11,8 +11,27 @@ The package ships a **dual V1 + V2 plugin**, an optional TUI module (`./tui`:
 live sidebar, composer capsule, zero-LLM `/cx` panel with measured contributors
 and redacted export) and an **experimental Desktop GUI part**
 (`./gui-experimental`: side-panel tab + composer pill). V2 is tested against
-**opencode 2.6.1 / OpenTUI 0.9.18** (and on the 2.2.0-2.2.5 Desktop CLI); V1
+**opencode 2.6.4 / OpenTUI 0.9.18** (and on the 2.2.0-2.2.5 Desktop CLI); V1
 against 1.18.29+. **V1 is feature-frozen** (bug fixes only).
+
+### Compatibility matrix
+
+| Surface | Minimum host | Verified on |
+| --- | --- | --- |
+| V1 breakdown | 1.18.29 | 1.18.29+ |
+| V2 server (state, `/context-diff`, RPC) | 2.0.16 | 2.6.4 |
+| V2 TUI (sidebar, capsule, `/cx`) | 2.2.3 | 2.6.4 / OpenTUI 0.9.18 |
+| V2 Desktop GUI (panel, pill) | 2.6.0 (Psychoscript) | 2.6.0-2.6.4 |
+
+Which plugin release works with which OpenCode host (published releases;
+the local 2.1.5-2.1.25 dev train was never published and folded into
+2.2.0):
+
+| Plugin release | Works on | Does NOT work on |
+| --- | --- | --- |
+| **2.2.0** (current) | Server + TUI: hosts >= 2.0.16 (server) / >= 2.2.3 (TUI) - verified on **2.6.1-2.6.4** / OpenTUI 0.9.18 and the 2.2.0-2.2.5 Desktop CLI. Desktop GUI (side panel + pill): Desktop **2.6.0-2.6.4** (Psychoscript manifest, contract 1.20 - a newer contract minor only warns). | Desktop GUI on Desktop **< 2.6.0**: the Psychoscript loader does not exist there, so the side panel and the pill are absent (shipping both GUI forms from one package is upstream issue #70889, still open). The server part, `/context-diff` and the TUI surfaces keep working on those hosts. |
+| **<= 2.1.4** | Server + TUI: the same host minimums. Desktop GUI: Desktop **<= 2.5.x** (prebuilt Electron bundle). | Desktop GUI on Desktop **2.6.0+**: the host refuses the legacy `.cjs` bundle - no panel, no pill, only loader warnings in the log. The server part and the TUI surfaces of these releases keep working on 2.6.x. |
+| **1.x** | V1 breakdown on hosts **>= 1.18.29** (V1 is feature-frozen). The TUI surfaces (plugin >= 1.8.0) need a host with the matching OpenTUI generation. | V2-only surfaces on hosts older than their minimums (2.0.16 server / 2.2.3 TUI). |
 
 The `/cx` panel (terminal TUI) renders the family view compactly — the
 lines below use the panel's exact formats and default 60-column grid (the old
@@ -397,13 +416,20 @@ an error toast.
 OpenCode Desktop has no TUI, so the sidebar above cannot exist there. The
 package therefore ships a **GUI part** (`./gui-experimental`) that renders the
 same numbers as a Desktop **side-panel tab**, plus a **composer pill** with the
-current percentage.
+current percentage. 2.2.0 ships it in the **Psychoscript plugin format**: a
+`gui/plugin.toml` manifest plus plain CommonJS sources the host's plugin VM
+loads directly - no bundle, no build step.
 
-> **Experimental.** The host API it uses (`@opencode/plugin/gui`, opencode
-> 2.2.0+) is explicitly marked experimental upstream and may change between
-> releases; the export name `./gui-experimental` says so. If the host changes
-> the API, the GUI part fails to load while the server part, the slash command
-> and the TUI surfaces keep working.
+> **Experimental.** The host loads GUI plugins from a manifest since Desktop
+> 2.6.0 (it refuses the older prebuilt `.cjs` bundle form). The manifest pins
+> contract `1.20` - Desktop 2.6.0 ships contract 1.20, 2.6.1-2.6.3 ship 1.21
+> (additive authoring types), 2.6.4 ships 1.22 (.ts/.tsx entries, the
+> server-rpc/shaders capabilities, new ui.* widget types - all additive), and
+> a 1.20 manifest loads on all of them
+> (the same major loads, a newer minor only warns); the export name
+> `./gui-experimental` says the API may still change.
+> If the host changes it, the GUI part fails to load while the server part,
+> the slash command and the TUI surfaces keep working.
 
 ### What it shows
 
@@ -425,8 +451,7 @@ root session itself, and one line per subagent with its own window and
 percentage. 2.1.3: `Media` is one of the category rows (its own color, a
 muted `(3 items, ~1.2 MB)` detail when attachments were detected) — it carries
 the residual attributed to those parts and reads 0 in media-free sessions;
-the rings/donut legend always lists `Media`, and a zero value simply renders
-no arc segment.
+the rings legend always lists `Media`, and a zero value just reads 0.
 The total sits above the list so it stays visible for hundreds of sessions; the
 list itself is capped at **20 rows in the selected order** (the default tree
 order keeps the first 20 in a depth-first walk, each parent immediately followed
@@ -462,9 +487,11 @@ response first; unknown times sort last). The same four sorts work in both
 views. The bars view keeps the indented tree, with an `L2`/`L3` badge for
 subagents of subagents; the rings view packs the cards into a grid (as many per
 row as the width allows - 3-4 on a wide panel) and drops the indent. There
-depth is carried by the printed `under <parent>` label: clicking it scrolls
-to that parent's card (lifting the page cap first if needed) and flashes it,
-and it never opens a session. Collapsing a parent still hides its branch.
+depth is carried by the card tooltip (`depth N . under <parent>`; the plugin
+VM has no scroll-to-card, so the tooltip carries the link), each card shows a
+single progress circle for the window fill over the category legend - the
+per-category donut arcs shrank to it in 2.2.0. Collapsing a parent still hides
+its branch.
 Ring cards are tight: the model gets its own line and the times print as
 `s MM-DD HH:MM:SS` / `l MM-DD HH:MM:SS` (hover for the full year). The agent name is larger than the
 breakdown chips beneath it (label + value), and each row prints
@@ -488,19 +515,24 @@ measurement yet still shows it.
 
 **Composer pill**: `38% ctx` above the composer, anchored to the compaction
 trigger like the terminal capsule - amber from 25 % of the usable window LEFT,
-red from 10 % LEFT (boundary inclusive); clicking it opens the panel.
+red from 10 % LEFT (boundary inclusive); clicking it opens a two-row menu
+("Open context panel" / "Hide usage pill" - the menu exists only while the
+pill is visible; showing it again is the + menu's or /pill's job).
 
 ### Opening it
 
 Open it from the side region's `+` menu ("Context"), from the command palette /
-`/cx` ("Open context panel"), or by clicking the composer pill (opens the tab
-for the current session).
+`/cx` ("Open context panel"), or by clicking the composer pill and choosing
+"Open context panel". The psychoscript host curates side-region tabs per user:
+nothing pins the tab automatically, and once opened the host restores it on
+the next start.
 
 ### Where the numbers come from
 
-A Desktop window has **no filesystem access**, so the server part exposes an
-**RPC contract** (id `context-indicator`, method `family`); the GUI
-calls it via `ctx.client.rpc()`. It is published as the `./rpc` export:
+A Desktop window runs in the plugin VM with **no filesystem access**, so the
+server part exposes an **RPC contract** (id `context-indicator`, method
+`family`); the GUI calls it through the host's `Server.RpcAsync` channel. The
+same contract is published as the `./rpc` export for other clients:
 
 ```js
 import { DesktopContextRpc } from "opencode-context-indicator/rpc"
@@ -525,17 +557,21 @@ needed; the usage pill is toggled from the app itself (see
 ```
 
 Restart the app and check **Settings > Extensions**; the plugin must be listed
-with its GUI part loaded. `dist/gui-experimental.cjs` is prebuilt, so no build
-step is needed on install.
+with its GUI part loaded. The part ships as sources (`plugin.toml` + the
+CommonJS entry), so there is nothing to build on install - but the host asks
+for a **trust/Enable** confirmation the first time it loads a GUI plugin (and
+again after any of its files changes).
 
 ### Limits
 
-* **Desktop only.** The TUI has its own surfaces; loading a GUI bundle there does
+* **Desktop only.** The TUI has its own surfaces; loading a GUI plugin there does
   nothing.
 * **Polling, not push:** up to 1.5 s to appear (5 s for the pill); the numbers are
   the same snapshot the sidebar reads.
-* **Verified manually.** The panel and pill need a real window, so both are
-  checked in the app before a release.
+* **Verified in the gate + manually.** The publish gate runs `setup()` against a
+  fake window context on every run (registrations, pill label and tone, store
+  toggle both ways, poll lifecycle, teardown); pixel-level layout still needs a
+  real window, so the panel and pill are eyeballed in the app before a release.
 
 ---
 
@@ -669,15 +705,17 @@ behaves like an npm install ([Live sidebar](#live-sidebar)).
 * **OpenCode ≥ 1.18.29** for V1. **V1 is feature-frozen** (bug fixes only): it
   relies on `experimental.chat.*` hooks, and if those change or stop firing the
   breakdown falls back to throttled `session.messages` fetches.
-* **OpenCode ≥ 2.2.3** for V2 with TUI surfaces (verified on **2.6.1** /
+* **OpenCode ≥ 2.2.3** for V2 with TUI surfaces (verified on **2.6.1-2.6.4** /
   OpenTUI **0.9.18**, and on the 2.2.0-2.2.5 Desktop CLI). Server-only V2 works on
   2.0.16+. The TUI module is typed against
   the host's OpenTUI generation, so older hosts (0.7, 0.6) may not load it.
 * **TUI surfaces** resolve `@opentui/core`, `@opentui/solid` and `solid-js` from
   the host, so they are optional peers and the package installs **no runtime
   dependencies**; `@opentui/solid` is a devDependency for local typechecking.
-* **Desktop GUI part** (optional, experimental): opencode 2.2.0+ with the GUI
-  plugin API. The prebuilt bundle adds no runtime dependency; without the API the
+* **Desktop GUI part** (optional, experimental): Desktop 2.6.0+ with Psychoscript
+  plugin loading (Desktop 2.6.0 ships contract 1.20; 2.6.1-2.6.3 ship 1.21,
+  2.6.4 ships 1.22, and they all still load a 1.20 manifest). The part ships as plain
+  CommonJS sources and adds no runtime dependency; without the API the
   export is not loaded and everything else keeps working.
 * **opencode 2.5.0 `plugin.use` policy** (only if you use it): 2.5.0 tightened how
   `plugin.use` allow/deny rules resolve npm installs. A plain package name needs no
@@ -685,8 +723,10 @@ behaves like an npm install ([Live sidebar](#live-sidebar)).
   allow rule for that **exact** source - wildcards no longer match git/url sources.
   The package itself is unaffected (it ships no install hook).
 * **Developing in a checkout**: `npm install` may print `WARN EBADENGINE` for
-  `@opentui/core` (`node >= 26.4.0`; the repo runs on Node 20/22). The plugin
-  itself runs in the host's Bun.
+  `@opentui/core` (`node >= 26.4.0`) and for `psychoscript` (`node >= 24`; a
+  devDependency used only by the publish gate's optional in-VM check, which
+  skips below Node 24 - CI runs Node 24, where it executes). Local checkouts
+  also run on Node 20/22. The plugin itself runs in the host.
 
 ---
 
@@ -760,8 +800,7 @@ event / hook path must never throw into the caller.
 ### Running tests
 
 ```bash
-npm run build:gui             # build dist/gui-experimental.cjs (required by the gate)
-npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T111 + T57l + T80a-b + T85b + GUI gates
+npm run test:prepublish       # fast gate: tarball + JSX-free TUI + resolve + T1-T116 + manifest + GUI smoke gates
 npm run test:types            # tsc for the TUI entry AND the Desktop GUI part
 npm run test:e2e              # full E2E: load + one "Say OK" round-trip + npm-layout liveness
 npm run test:e2e:quick        # load-only, no LLM call (--check-c: npm-layout only)
@@ -770,7 +809,7 @@ npm run test:drift:strict     # release check: fails on ANY host drift
 ```
 
 `prepublishOnly` runs **all** of it automatically on `npm publish`
-(`npm run build:gui && node test/prepublish.mjs && node test/e2e-tui.mjs --full`) and is skipped with
+(`node test/prepublish.mjs && node test/e2e-tui.mjs --full`) and is skipped with
 `--ignore-scripts`. Locally the fast gate takes ~2 s; a warm isolated E2E ~25 s
 (cold ~90 s; the E2E is bounded by INIT 45 s + STEP 80 s and a 260 s total
 budget), so the full chain is roughly **30 s warm to ~2 min cold**.
@@ -781,14 +820,14 @@ budget), so the full chain is roughly **30 s warm to ~2 min cold**.
 
 | Step | What | Why |
 |---|---|---|
-| (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and the two shipped docs (`internals.md`, `basics.md`) only; `dist/` only the built GUI bundle | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
+| (a) tarball composition | `package.json` `files[]` expands to the base files plus every `lib/*` module (count asserted dynamically); `docs/` may contain images and the two shipped docs (`internals.md`, `basics.md`) only; `gui/` only the plugin sources (`plugin.toml`, `init.js`, the `gui-*.js` port copies) | no test/node_modules/tsconfig in the tarball, and no published export pointing at nothing |
 | (b) JSX-free TUI | no `.tsx`/`.jsx` in the TUI surface (root + `lib/`), every TUI source parses with esbuild `loader:"ts"`, no `@jsx*` pragma, imports stay inside the host-bridgeable allowlist, relative imports carry a file extension | OpenCode skips its Solid transform under `node_modules` (#33884): one JSX file freezes the npm-installed sidebar |
 | (c) resolve chain | walks the real TUI import graph (`resolve-bridge.cjs`): every bare specifier is host-bridged, every relative one resolves to a shipped file, and **no host-bridged module is a production dependency** | an accidental runtime dependency, or a bad local import, silently breaks the sidebar |
-| (d) unit harness T1-T116, T57l, T80a-b, T85b | **231 checks** against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), the Round 9 TODO A compaction-hook model-identity guard for old hosts and the B17 estimated-first-write path with its no-fake-stale and no-phantom-note rules (T84-T85), the bounded tombstone store with its TTL and re-add refresh (B6/B5, T87), the estimate pre-check and stale-over-est marker precedence (nit-1/2, T88/T86), the Round 15 run-end dedup (one persist per run across `session.idle` / `session.execution.succeeded`, re-armed by step.ended/execution.started, expired marks re-persist, succeeded writes the idle state shape, the sweep outside the dedup gate T101, T89-T94), the B10 background-child sweep protection (named children and their subtrees survive a root idle, deleted sessions still sweep everything, T95-T97), the B20 compaction-left math and the extended `/cx` compact line (T98/T99) and the B22 compaction-anchored pill thresholds (T39/T100), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority) plus the media category (2.1.3, T106-T110: the real host MediaPart detection incl. base64/bytes/url sources, the residual partition into media/other with the display pins for both rows, the state round-trip with mirror-write inheritance and model-rotation drop, the calibration guard) and the 2.1.4 additions (T112a-c: the `experimental.step` turn-boundary TRIO invalidation incl. a setup that survives a host rejecting the new hook name; T113-T115: the cross-session aggregate behind the Desktop panel's "All sessions" line - phantom filter, pair-validity gate, pair-only hit-rate denominator, honest nulls, additive optional RPC field; T116: the whole-trio boundary regression - boundary -> silent step -> writeStateFile keeps the PREVIOUS anchor instead of re-anchoring the old pair to the new prompt). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math, the tombstone store, the lifetime totals, the run-end dedup, the background-child sweep, the compaction-left line, the pill thresholds, the media category, the `experimental.step` boundary handling, the cross-session aggregate or the desktop RPC schema |
-| (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `docs/basics.md`, `package.json`, the GUI build config) or the test tree | compliance |
+| (d) unit harness T1-T116, T57l, T80a-b, T85b | **241 checks** on Node < 24, **243** on Node >= 24 (231 unit + 7 manifest/parity + 3 runtime-smoke render/race checks; the psychoscript in-VM probe adds the 2 on Node >= 24) against the extracted lib modules: limits/agent/state, contributors, redacted export, sanitizers, prompt-cache (+ the B21 cache hit-rate formula, its same-measurement pairing gate, clamps and n/a edges), the B25 table-vs-input calibration and the B24 deep-link line, the wire-to-full-prompt normalisation (2.4.5 TokenUsage.Info: non-cached input, no `total`), the stable name->color hash behind the Desktop panel's agent/model colors (B28), the fixed per-category palette behind the Desktop panel's category colors (B29), the donut segment math behind the Desktop context rings (B27) with its one-shot startedAt enrichment and the no-session.get guard (T80), the TUI ctx cell that prints a parent's subtree total as `own(all)` (T80b), the cumulative lifetime token total persisted from the host's `session.usage.updated` (the handler writing it, monotonic, inherited on unmeasured writes) and its family/subtree sums (T81-T83), the Round 9 TODO A compaction-hook model-identity guard for old hosts and the B17 estimated-first-write path with its no-fake-stale and no-phantom-note rules (T84-T85), the bounded tombstone store with its TTL and re-add refresh (B6/B5, T87), the estimate pre-check and stale-over-est marker precedence (nit-1/2, T88/T86), the Round 15 run-end dedup (one persist per run across `session.idle` / `session.execution.succeeded`, re-armed by step.ended/execution.started, expired marks re-persist, succeeded writes the idle state shape, the sweep outside the dedup gate T101, T89-T94), the B10 background-child sweep protection (named children and their subtrees survive a root idle, deleted sessions still sweep everything, T95-T97), the B20 compaction-left math and the extended `/cx` compact line (T98/T99) and the B22 compaction-anchored pill thresholds (T39/T100), waste detector, compaction reserve, diff, subagent rollup, Desktop RPC, panel width budget, deleted-session purge, the released-core ceiling, the family-list cap, per-subtree token totals, branch-collapse visibility, phantom-aware tree resolution (re-parenting a grandchild behind a phantom), the pre-compaction category split, recency-ordered (LRU) in-memory caches, event-bound claim keys, family-aware retention (incl. a randomized 40-forest invariant test, a 120-step merge/evict soak and the future-updatedAt clamp), the recursive V1 walk (caps, diamond/shared child, exact 64/65 boundary, waves, failures) and the V2 recursive family aggregation (multi-level BFS, depth/session caps, truncation flags, cycle guards, phantom filter, family category sums, per-child rows, whole-family worst%, session-cap dedup, borrow denom priority) plus the media category (2.1.3, T106-T110: the real host MediaPart detection incl. base64/bytes/url sources, the residual partition into media/other with the display pins for both rows, the state round-trip with mirror-write inheritance and model-rotation drop, the calibration guard) and the 2.1.4 additions (T112a-c: the `experimental.step` turn-boundary TRIO invalidation incl. a setup that survives a host rejecting the new hook name; T113-T115: the cross-session aggregate behind the Desktop panel's "All sessions" line - phantom filter, pair-validity gate, pair-only hit-rate denominator, honest nulls, additive optional RPC field; T116: the whole-trio boundary regression - boundary -> silent step -> writeStateFile keeps the PREVIOUS anchor instead of re-anchoring the old pair to the new prompt). The full list is in `test/prepublish.mjs` | regressions in modelLimits, writeStateFile, hydrate, contributors, export, categories, compaction reserve, panel layout, cache eviction, retention, claim keys, the cache hit-rate math, the /cx calibration and deep-link lines, the V1/V2 rollup, the B19 family aggregation, the B28 name colors, the B29 category palette, the B27 donut math, the tombstone store, the lifetime totals, the run-end dedup, the background-child sweep, the compaction-left line, the pill thresholds, the media category, the `experimental.step` boundary handling, the cross-session aggregate or the desktop RPC schema |
+| (e) corporate-identifier scan | no forbidden identifiers in the published surface (`index.js`, `tui.ts`, `lib/*`, `gui/*`, `README.md`, `CHANGELOG.md`, `docs/internals.md`, `docs/basics.md`, `package.json`, `tsconfig.gui.json`) or the test tree | compliance |
 | (f) non-English scan | no non-ASCII letters (`\p{L}` above U+007F) in the same published surface and test tree (`docs/internals.md` and `docs/basics.md` are text-scanned with it) | English-only source rule |
-| (g) Desktop GUI bundle | `dist/gui-experimental.cjs` exists and is a non-trivial single-file CJS bundle: no ESM `import`, no dynamic `import()`, no Node built-in, and every app-provided module (`solid-js`, `solid-js/web`, `@opencode/plugin/gui`, `@opencode/plugin/rpc`) still a `require()` - no bundled second copy, no React/OpenTUI/bare-`opencode` import; the artifact must also be newer than every source file it inlines | a stale or hand-edited bundle, or a build that inlines the app instance, breaks the Desktop panel at load time |
-| (h) Desktop GUI runtime smoke | loads the built bundle with synthetic host modules and runs `setup()` against a fake window context (the add stub runs every factory eagerly, so a factory dereferencing a not-yet-initialized binding fails the gate): all six contributions are registered (`Panel`, two `MenuItem`s, two `Command`s, `ComposerPill`), the panel lists its tab only while the host stores the key, the RPC contract is defined, and the pill renders `80% ctx` with the warning tone from an 80/100 row; `/pill` and the + menu item flip the persisted store (the pill vanishes or reappears at once and the 5 s poll stops or restarts with it), the menu item's description tracks the state, cleanup clears the live timer, and a second `setup()` with the store still hidden registers everything, renders nothing and starts no poll timer (the + menu still opens the panel) | a renamed host member, a changed entry shape, or a load-order crash in a factory loads fine but renders nothing in the Desktop; text-level bundle checks cannot see it |
+| (g) Psychoscript plugin manifest | `gui/plugin.toml` parses and satisfies the shipped `plugin.schema.json` (required fields, patterns, enum-only `capabilities`, `[[stores]]` shape), its `version` equals `package.json`'s, the contract is pinned to `1.20`, the entry exists and the declared stores match the `Store.Value` names `init.js` opens; every `gui/*.js` is CommonJS-only (no ESM `import`/`export`, no dynamic `import()`, no `require.resolve`) and every `require()` stays in the VM allowlist (`@opencode/plugin`, `@opencode/ui`, `@rune/signal`, `./local .js`); `gui-format.js`'s `ROW_PROPERTIES` equals `lib/rpc.js`'s `DESKTOP_ROW_KEYS` | a manifest the host would reject (bad version/contract/capability/store), an ESM file the VM cannot load, an unresolvable specifier, or a drifted wire key list would break the GUI part at load time |
+| (h) Desktop GUI plugin runtime smoke | loads the REAL `gui/init.js` through a wrapped require (the three host modules stubbed, every local `./` specifier resolving to the REAL shipped port copies) and runs `setup()` against a fake window context: all six contributions are registered in order (`Panel`, two `MenuItem`s, two `Command`s, `ComposerPill`), the panel render version-tracks its signal and re-keys on a session switch (the family RPC follows the routed session), the render body builds a non-empty node tree through real ui constructors (pressing the rings switch emits a `ui.progressCircle` with a percentage inside its contract range, 0..100 per the shipped host types), the pill renders `80% ctx` with the warning tone from an 80/100 row for the measured session only; `/pill` and the + menu item flip the persisted store both ways (the pill vanishes or reappears at once, the 5 s poll stops or restarts with it, no read-back), the menu item's detail tracks the state, `Disposing` stops every poll, and a second `setup()` with the store still hidden registers everything, renders nothing and starts no poll timer; a response still in flight for the OLD session discards itself whole (no row writes, no flag or signal changes) while the switch re-fetches for the new session immediately; plus the real psychoscript VM (Node >= 24) parses the CJS entry shape and rejects an off-allowlist `require` - skipped with a printed notice on Node < 24 (the static scan in (g) covers that runtime; CI runs Node 24, where the probe executes) | a renamed host member, a changed entry shape, a load-order crash, or a stale-response race that shows session A's rows under session B loads fine but renders wrong in the Desktop; text-level checks cannot see it |
 
 **Isolated E2E — `test/e2e-tui.mjs`** (requires the OpenCode CLI)
 
@@ -851,23 +890,27 @@ and on a daily schedule (GitHub auto-parks scheduled workflows after 60 days of
 repo inactivity — a push or manual run re-enables them):
 
 1. `tsc --noEmit` and `tsc -p tsconfig.gui.json --noEmit` - typecheck the TUI
-   entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.tsx`);
-2. `npm run build:gui` - build the bundle the gate inspects;
-3. `test/prepublish.mjs` - gates **(a)-(h)**, 231 unit checks, via the esbuild
+   entry (`tui.ts` + `lib/*`) and the Desktop GUI part (`gui/*.js`, checkJs);
+2. `test/prepublish.mjs` - gates **(a)-(h)**, 240 checks on Node < 24 and 242
+   on Node >= 24 (231 unit + 5 manifest/parity + 3 runtime-smoke render/race
+   checks; the psychoscript in-VM probe adds the 2 on Node >= 24), via the esbuild
    **programmatic API** (a Linux bin/esbuild binary cannot be spawned);
-4. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
+3. `test/drift-watch.mjs` - compares the OpenTUI pins and `@opencode/plugin`
    types with the **latest released** opencode. Advisory by default: patch drift
    prints a `::warning::` and exits 0. Only a **breaking** drift fails (a major,
    a `@opencode/plugin` minor, a 0.x `@opentui/*` minor, or a structural host
    change). `npm run test:drift:strict` fails on any drift before a release;
-5. `npm audit --omit=dev --audit-level=moderate` - production tree only (the dev
+4. `npm audit --omit=dev --audit-level=moderate` - production tree only (the dev
    tree carries advisories inside npm's own CLI packages).
 
 The Node-pty E2E is not run in CI (requires the OpenCode binary) and is skipped
 gracefully when the CLI is absent (`[SKIP] opencode CLI not found`). The Desktop
-GUI part cannot be exercised headless at all: CI typechecks it, builds the
-bundle and checks the artifact, and the panel/pill are verified manually in a
-real Desktop window before a release.
+GUI part cannot open a real window headless, but CI runs its full gate set:
+typecheck, the manifest + require-allowlist checks and the `setup()` smoke (CI
+runs Node 24, so the optional psychoscript in-VM probe executes there; below
+Node 24 it skips with a printed notice and the count is 2 checks lower);
+pixel-level layout is still verified manually in a real Desktop window before a
+release.
 
 ---
 

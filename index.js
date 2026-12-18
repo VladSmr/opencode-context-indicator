@@ -41,7 +41,7 @@
  *     categories: user / assistant / reasoning / tool(args only) / system
  *       prompt / tool schemas / other(= input - sum of estimates) + subagents.
  *
- *   V2 sources (verified against @opencode/plugin 2.6.1 / @opencode/schema):
+ *   V2 sources (verified against @opencode/plugin 2.6.4 / @opencode/schema):
  *     - ctx.session.hook("context", cb)
  *         SessionContext = { sessionID, model: {providerID,id,variant?},
  *           system: SystemPart[] (mut), messages: Message[] (mut),

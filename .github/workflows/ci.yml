@@ -22,7 +22,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # Node 24: gate (h)'s psychoscript in-VM probe needs >= 24 (the
+          # psychoscript runtime crashes on older Node via Float16Array); on
+          # older Node the probe only prints a skip note. Pinning 24 here is
+          # what makes the probe actually execute in CI.
+          node-version: "24"
           cache: "npm"
 
       - run: npm ci
@@ -33,30 +37,29 @@ jobs:
       # the registry; if typescript is missing, fail loudly instead.
       - run: npx --no-install tsc --noEmit
 
-      # Typecheck the Desktop GUI part (gui/*.tsx, solid-js JSX, allowJs over
-      # the plain-JS lib modules it imports).
+      # Typecheck the Desktop GUI plugin (gui/*.js: checkJs over the shipped
+      # Psychoscript authoring config - the entry and its local ./ port copies).
       - run: npx --no-install tsc -p tsconfig.gui.json --noEmit
 
-      # Build the Desktop GUI bundle BEFORE the gate: the gate inspects the
-      # artifact that ships (dist/gui-experimental.cjs) and fails when it is
-      # missing, so a build error must be the reported failure, not a missing
-      # file. The bundle is a build output and is not committed.
-      - run: npm run build:gui
-
       # Run the full prepublish gate (a)-(h): tarball composition (incl. the
-      # built dist/ bundle), the JSX-free TUI + import-allowlist check via the
+      # gui/ plugin sources), the JSX-free TUI + import-allowlist check via the
       # esbuild PROGRAMMATIC API, the resolve
       # chain (host-bridged + peer packages + the local lib import), the
-      # unit harness T1-T116, T57l (231 checks), the corporate-identifier scan and the
-      # non-English (non-ASCII letter) scan, the Desktop GUI bundle check
-      # (one CJS file, app-provided modules kept external, newer than its
-      # sources), and a runtime smoke of that bundle (stubbed host modules ->
-      # setup() registers the panel, menu items, commands and composer pill,
-      # with every factory run eagerly by the add stub so a bare
-      # later-const reference fails the gate; the /pill command and the +
-      # menu item flip the persisted store - the pill and its poll follow
-      # instantly - and a second setup with the store still hidden registers
-      # everything, renders nothing and starts no poll timer).
+      # unit harness T1-T116, T57l plus the (g) manifest/parity checks and the
+      # (h) render/race smoke checks (241 checks on Node < 24; the psychoscript
+      # in-VM probe adds 2 more on Node >= 24, which CI runs -> 243 here), the
+      # corporate-identifier scan and the
+      # non-English (non-ASCII letter) scan, the Psychoscript plugin manifest
+      # check (gui/plugin.toml vs the shipped plugin.schema.json, version ==
+      # package.json, CJS-only sources within the VM require allowlist,
+      # ROW_PROPERTIES == DESKTOP_ROW_KEYS), and a runtime smoke of gui/init.js
+      # (host modules stubbed, the local ./ port copies real -> setup()
+      # registers the panel, menu items, commands and composer pill; the pill
+      # renders 80% ctx and carries the renderMenu click popover (open-panel /
+      # toggle buttons); /pill and the + menu item flip the persisted store
+      # both ways, poll included; Disposing stops the polls; a restart with
+      # the store hidden registers everything, renders nothing, starts no
+      # poll timer).
       # Single source of truth, identical on Windows and Linux: the API
       # spawns the native esbuild binary with correct executable semantics
       # instead of `node <cli-bin>`, which breaks on Linux (ELF vs JS).

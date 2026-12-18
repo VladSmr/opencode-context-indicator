@@ -1,7 +1,7 @@
 // lib/tui-composer.ts - the `prompt.footer.status` slot component.
 //
 // One always-visible usage capsule inside the TUI composer (`38% ctx`), the
-// terminal counterpart of the Desktop composer pill (gui/index.tsx). Without it
+// terminal counterpart of the Desktop composer pill (gui/init.js). Without it
 // the percentage only exists inside the sidebar (hidden when collapsed) or the
 // full-screen `/cx` panel.
 //

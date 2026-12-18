@@ -4,7 +4,241 @@ Notable user-facing changes per release. Dates are commit days (UTC).
 The package also ships a dual V1/V2 plugin — see the README for the surface
 matrix; everything below concerns the V2 path unless stated otherwise.
 
+## 2.2.0 - 2026-12-18
+
+- **GUI fix: the pill's click popover is a `renderMenu` ui tree (Desktop
+  2.6.3).** The 2.6.3 runtime declares `ComposerPillView.rows` in its ambient
+  types but never builds a popover from it (verified against the installed
+  binary: no `view.rows` read anywhere near the pill code; the host's own
+  bundled goal plugin renders its pill menu through `renderMenu`). The
+  rows-based menu was a silent no-op - clicking the pill did nothing. The
+  popover is now the plugin's own ui tree: two buttons ("Open context panel" /
+  "Hide usage pill") running the same shared actions as the `+` menu item and
+  /pill.
+
+- **GUI fix: unwrap the family RPC reply envelope (Desktop 2.6.3).** The
+  host's VM bridge stopped unwrapping the wire body's `{ output }` wrapper:
+  `Server.RpcAsync` now resolves to
+  `{ ok, status, json: { output: payload }, text }`, and reading `json` as
+  the payload yielded empty rows - the panel stayed on "No measurement yet"
+  and the pill never appeared although the server served correct data
+  (proven by a temporary in-VM dump probe, stripped before release).
+  `fetchFamily` now unwraps the `{ output }` wrapper when it is recognizably
+  present and falls back to the raw body, so 2.6.1- and 2.6.3-generation
+  bridges both work.
+
+- **Desktop GUI part migrated to the Psychoscript plugin format (OI-2).**
+  The host stopped loading prebuilt GUI bundles with Desktop 2.6.0: it now
+  loads GUI plugins from a manifest plus sources through its plugin VM. The
+  `./gui-experimental` export therefore ships `gui/plugin.toml` (id
+  `context-indicator`, contract `1.20`, `server-write` capability, one
+  declared global `pill` store) and the plain CommonJS entry `gui/init.js`
+  with three local port copies of the lib modules the VM cannot require
+  (`lib/*.js` are ESM). Removed entirely: the vite build (`build:gui`,
+  `vite.gui.config.mjs`), the `dist/gui-experimental.cjs` artifact and the
+  frozen `types/legacy-gui/` copies - nothing to build on install anymore.
+  Contract `1.20` loads on Desktop 2.6.0 and 2.6.1 (a newer minor only
+  warns). The first load (and every later change of a plugin file) asks for
+  a one-time trust/Enable confirmation - the price of shipping sources.
+
+- **Desktop rendering adjustments forced by the plugin VM.** The VM has no
+  SVG renderer, so the rings view's per-category donut arcs shrank to one
+  `ui.progressCircle` per card over the category legend (donut-weighted
+  stroke), the header carries an indicator ring in both views (explicit
+  size/stroke, as the host's own Context-tab ring passes), and the bars
+  view's proportional fill strips are back as `grow`-split `ui.box`
+  track-and-fill segments (the contract's `${number}%` widths are dead in
+  the 2.6.3 runtime - binary-verified: no percent parser, no host-plugin
+  use; the label/value/share rows keep the numbers). The panel wears the
+  legacy structure: the model id and the ctx numbers split left/right in a
+  semibold header, the section headers pin their controls to the right edge,
+  the value column sits between the label and the strip, the rings legend
+  reads dot + ink label, Family total lives in a rounded surface card and
+  the family categories render as wrapping rounded chips. The same round
+  fixed the
+  geometry those rounds left broken: every spanning row now declares
+  `w: "full"` (a VM row hugs its content, so `justify: "between"` and the
+  strips' `grow` silently did nothing - nothing was pinned to the right
+  edge), the `?` and rings/bars switches are underlined, the ring arcs wear
+  the dominant category's color instead of the grey default, the rings view
+  gives every subagent card its own mini ring, the subagent value rows align
+  across cards (share/subtree at the right edge) with a depth indent, and
+  the subagent list lives in a bounded scroll viewport with the Show-more
+  controls pinned outside it (a tall family used to clip the tail and the
+  controls below the fold). The next screenshot pass drove corrections: the
+  ring's `strokeWidth` is in the ring's own size-independent units (10 at
+  104pt painted a filled pie), so the big ring and the mini rings keep the
+  host's indicator ratio (3) - a real donut with a hole; the donut gains the
+  legacy center readout (`ctx` over "% of window", pinned over the hole);
+  the list viewport stops sticking to the bottom (the log default opened the
+  list at its END and clipped the first card against the top edge); the bars
+  strips thicken to 6pt. A wider screenshot diff against the old Electron
+  panel then fixed the remaining geometry: the bars cluster is
+  right-aligned like the legacy table ([strip][value][%] on the edge, all
+  free space left of the strip, fixed-width track split by share), the
+  Family card's values sit on the right edge (the inner row needed its own
+  `w: "full"` - a stretching box alone is not enough for the between-split),
+  the per-subagent category chips are boxed like the family chips instead of
+  a bare letter+value run, and the donut's center readout rebuilt as a
+  full-dial pinned block whose lines center their own glyphs (`textAlign`,
+  the contract's text-level alignment - no container-justify chain left to
+  hug); the second line is just the percent, since the `N% of window`
+  wording was wider than the ring's hole and ran under the band. The ring
+  itself stopped being a two-color stand-in: the dial now stacks several
+  same-size rings (each with a fully transparent `#RRGGBBAA` track - a legal
+  hex form) wearing one category's color and a CUMULATIVE arc each, so every
+  band segment reads in its own category's color over a neutral rim, like
+  the legacy donut's segments. The `?` and rings/bars switches are
+  underlined for real through `ui.rich` segments (the underline prop exists
+  on rich segments; plain `ui.text` silently drops it); the center readout
+  is raised above the ring stack and set closer to the legacy type scale.
+  An interim correction had moved the dial's layers into pinned boxes (plain
+  box children FLOW - the rings rendered side by side and overflowed over
+  the legend). This release settled the layering against the live dial with
+  a second proof (the rim emitted last still greyed the whole dial - the
+  host paints the LAST child on top): the shared dial helper emits the
+  neutral rim FIRST and the cumulative arcs largest-to-smallest, so each
+  band segment reads in its own category's color over the rim's remainder
+  sliver. The same helper now drives the subagent cards' MINI donuts - the
+  rings card rebuilt to the legacy layout (mini category donut with the
+  session's ctx in its hole, agent name with the window share on the right
+  edge, the model and the legacy "s"/"l" stamps, on a real surface-1 card;
+  the chips stay in the bars view). The category chips breathe (gap 4 -> 7,
+  pad 3 -> 4), the Show more / Show all / Collapse / Expand-branches
+  controls became boxed buttons (surface-2, radius 6, padding - bare text
+  blended into the row), the center number wears `weight: "semibold"`
+  (weight is a contract prop; only the typeface family is a host ceiling),
+  and the media bars row's residual detail moved into the value's tooltip -
+  the long "(1 items, ~63.8 kB)" text pushed the right-aligned strip
+  cluster out of alignment with the other rows. An earlier round closed the
+  remaining
+  gap to the legacy panel (screenshot-vs-screenshot): the rings legend
+  values sat right after the labels because the wrappers hugged (third bite
+  of the hug rule - the wrapping row and column now carry `w: "full"`, so
+  every value/share lands on the panel's right edge); the subagent rings
+  cards became FIXED-WIDTH tiles (340pt, three per row like the legacy
+  panel) in a wrapping grid like the
+  legacy's, with the share at the tile's own edge (the L-badge and the
+  subtree "all N" stay in the bars view; the branch caret stays); the
+  rings legend lists all nine categories always, zeros included, like the
+  legacy legend; the donut's center second line is the legacy "N% of
+  window" wording again (fits at the smaller size); the aggregate row
+  right-aligns "input ... tok hit ...%" like the legacy's; and the header
+  indicator ring is gone - the legacy header carries no icon next to the
+  model name (the 0..1 regression trap moved from the retired header ring
+  to the dial's largest cumulative arc in the gate). The next screenshot
+  pass closed the last visible gaps to the legacy panel: the donut
+  gained the legacy's dark separators between its category segments (thin
+  background-colored arcs one gap-step past each boundary, sandwiched
+  between the two cumulative arcs they separate - the VM's arcs always
+  start at 12 o'clock, so the gap travels as a layer); the rings legend's
+  value and share columns came back on-screen (the legend column had
+  `w: "full"` - panel-wide - so the dial pushed its right edge past the
+  panel's border and clipped exactly the numbers the legacy shows per
+  category; it takes the row's remainder now, the fourth bite of the hug
+  rule); the rings tiles pack three per row at the owner's panel width; and
+  the donut center's "N% of window" line dropped to size 8 so it clears the
+  band at high occupancy (95% live). The follow-up pass slimmed the dial's
+  colored band to the legacy weight - stroke 1.5, the host's own compact
+  ratio, ~9% of the dial's diameter (~9.7pt at 104, ~4pt at the minis; the
+  previous 3 drew it twice that thick, the live 16.jpg comparison measured
+  ~7px of band on a ~78px donut) - and aligned the tiles' s/l stamp rows:
+  the letter, the date and the clock time sit in fixed-width columns now,
+  so both rows' dates and times line up vertically (a proportional font
+  gave "s" and "l" different widths and slid every date apart). The last
+  round restored the legacy's parent link on nested subagent cards - the dim
+  hook-arrow line "↳ under <parent>" as its own line between the model and
+  the stamps, rings view only, verbatim from the pre-VM panel (recovered
+  from git history: glyph, wording, order and the depth >= 2 gate) - and it
+  is CLICKABLE again in the form the VM allows: the old line jumped
+  (scrolled) to the parent's card, which the plugin VM cannot do, so a
+  click FLASHES the parent card's fill (surface-hover) for about a second -
+  the momentary state lives in memory, every build past its deadline
+  renders the card normally, the 1.5s panel poll turns it off even without
+  timers, and a setTimeout, when the VM provides one, fires the clearing
+  refresh exactly. The rings tiles also dropped the per-depth indent - it
+  made the mini donuts' left edges wander between tiles (the grid flattens
+  the tree; every tile's content starts at the same x now). The collapse
+  caret stays on parent cards only - the legacy drew
+  no arrow on childless cards.
+  The panel prints its build in the footer
+  ("vm x.y.z") so a stale Enable is visible at a glance; the deterministic
+  agent/model/category colors
+  now serialize as `#RRGGBB` hex through the host's `ui.hex()`; and the pill
+  visibility store is written immediately on toggle instead of deferring
+  same-tick writes (2.1.4's deferred-store anchor described the old bundle's
+  host bridge, not the VM - the gate now asserts the actual behavior: the
+  next state is computed before the write, no read-back).
+
+- **The composer pill is the plugin's chat button.** The psychoscript host
+  curates side-region tabs per user: a panel opens via the side region's
+  `+` menu, the New tab view or `/cx`, and the host restores opened tabs on
+  restart - nothing pins the panel automatically. The always-visible usage
+  capsule therefore opens a two-button popover on click through
+  `renderMenu`, the plugin's own ui tree (the 2.6.3 runtime declares
+  `ComposerPillView.rows` in its types but never builds a popover from it -
+  binary-verified): "Open context panel" runs the same `Layout.OpenPanel`
+  the `+` menu item and `/cx` run, and "Hide usage pill" runs the same
+  toggle as the `+` menu item and `/pill`. Gate (h) drives the renderMenu
+  tree - two buttons, the open one pressed - and the T102 source pin counts
+  two lazy `run:` toggle entries plus the popover's `onPress` one.
+
+- **Publish gates rebuilt around the format.** New gate (g) validates the
+  manifest against the shipped `plugin.schema.json` (required fields,
+  patterns, enum-only `capabilities`, `[[stores]]` shape), pins the manifest
+  version to `package.json`'s and the contract to `1.20`, requires the
+  panel's footer build marker (`vm x.y.z`) to pin `package.json` too,
+  requires the declared stores to match the `Store.Value` names `init.js`
+  opens, scans
+  every `gui/*.js` as CommonJS-only with each `require()` inside the VM
+  allowlist, and compares `gui-format.js`'s `ROW_PROPERTIES` with
+  `lib/rpc.js`'s `DESKTOP_ROW_KEYS`. Gate (h) now loads the REAL
+  `gui/init.js` through a wrapped require (host modules stubbed, the local
+  `./` port copies running as shipped) and runs `setup()` against a fake
+  window context: all six contributions, the panel render version-tracking
+  its signal and re-keying on a session switch, the pill's `80% ctx` label
+  and warning tone, the `/pill` and + menu toggle flipping the persisted
+  store both ways with the 5 s poll following, `Disposing` stopping every
+  poll, and a restart with the store hidden registering everything, rendering
+  nothing and starting no timer. The smoke also RUNS the render body now: a
+  render pass over canned family data builds a non-empty node tree through
+  real ui constructors, and the rings switch emits a `ui.progressCircle` with
+  a percentage inside its contract range ("How full, 0 to 100" per the shipped
+  host types). And it pins the panel session-switch race: a response still in
+  flight for the OLD session discards itself whole (no row writes, no flag or
+  signal changes) while the switch re-fetches for the new session immediately.
+  An optional psychoscript in-VM structural
+  probe (CJS entry parse + allowlisted require) runs on Node >= 24 and skips
+  with a printed notice below it (CI runs Node 24, where the probe executes;
+  below Node 24 gate (g)'s static scan covers that path).
+
+- Unit harness: 241 checks on Node < 24, 243 on Node >= 24 (231 unit + 7
+  manifest/parity gate (g) + 3 render/race runtime-smoke checks; the
+  psychoscript in-VM probe adds 2 more on Node >= 24).
+
+- **Host pin: `@opencode/plugin` 2.6.4 (Desktop 2.6.4, released 2026-12-18).**
+  Pack diff vs 2.6.3: `dist/` (the server + TUI plugin API) is byte-identical;
+  only the `gui-experimental/` surface moved (plus the package's own
+  manifest/README metadata) - the manifest schema is contract **1.22**
+  (entry/app may be `.ts`/`.tsx` - zero-build TS/JSX authoring, new
+  `server-rpc`/`shaders` capabilities, new `ui.*` widget type aliases:
+  canvas/chart/table/tree/tabs/slider/collapsible/progressBar - all additive).
+  The shipped manifest keeps contract `1.20` (a newer minor only warns) and
+  capability `server-write` (the new `server-rpc` is a narrower grant also
+  satisfied by it, so the family RPC needs nothing new). The 2.6.4 authoring
+  tsconfig defaults to `strict`, so the gui typecheck pins `strict: false`
+  explicitly - the checking semantics stay at the 2.6.3-template level.
+  `@opentui/*` stays 0.9.18 and the compaction constants are unchanged
+  (drift strict green).
+
 ## 2.1.4 - 2026-12-17
+
+- **Known issue, fixed in 2.2.0: the Desktop GUI part (side panel, composer
+  pill, `/pill`) does not load on Desktop 2.6.0+** - the host stopped
+  executing the prebuilt Electron `.cjs` bundle this release ships. The
+  server part and the TUI surfaces are unaffected; see the compatibility
+  matrix in the README. 2.2.0 ships the Psychoscript manifest form for
+  Desktop 2.6.0+.
 
 - **Host alignment: opencode 2.6.1 / OpenTUI 0.9.18.** Dev dependencies
   track the released host (`@opencode/plugin` 2.6.1, `@opentui/*` 0.9.18);

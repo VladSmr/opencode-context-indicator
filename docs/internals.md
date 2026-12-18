@@ -157,7 +157,7 @@ ceiling = window - reserve
 
 This mirrors `calculateCeiling()` in
 `packages/core/src/session/compaction.ts`, whose `RESERVE_SHARE` is 0.15 in every
-released host from 2.1.4 through 2.6.1 (the merged PR #51271 description
+released host from 2.1.4 through 2.6.4 (the merged PR #51271 description
 mentions 10%, but the shipped code kept 15%; the reply cap from that PR,
 `OUTPUT_TOKEN_MAX = 256_000`, sizes the output and does not move the trigger.
 The unreleased `v2` branch has a different share and drops the
@@ -240,8 +240,8 @@ The composer capsule and the Desktop pill are anchored to the same trigger
 instead of raw occupancy: the tone reads the LEFT share, warning at
 `<= 25%` and danger at `<= 10%` (boundary inclusive; constants
 `COMPACTION_WARN_LEFT_PERCENT` / `COMPACTION_DANGER_LEFT_PERCENT` in
-`lib/tui-data.js`). The Desktop bundle cannot import that node module, so
-`gui/index.tsx` mirrors the two numbers (`PILL_WARN_LEFT_PERCENT` /
+`lib/tui-data.js`). The plugin VM cannot import that node module, so
+`gui/init.js` mirrors the two numbers (`PILL_WARN_LEFT_PERCENT` /
 `PILL_DANGER_LEFT_PERCENT`); the displayed percentage and the `(est)` marker
 keep the used share, only the tone moved.
 
@@ -281,31 +281,33 @@ subtree).
 
 ## The usage pill toggle (2.1.2)
 
-The Desktop pill's visibility (issue #1) is a persisted GLOBAL store the
-plugin declares in `Plugin.define({ stores })`:
-`pill: Store.global(Schema.Struct({ visible: Schema.Boolean }), { visible:
-true })`. The host loads declared global stores BEFORE setup and keeps them
-in its Storage, so the choice survives a Desktop restart. The pill is always
-REGISTERED; its `show()` reads `ctx.stores.pill.value.visible` on every
-render (the host tracks the store reactively in the window, so a toggle
-re-renders instantly), and the same visibility drives the 5 s poll: hidden ->
-the timer is stopped and the label cleared; shown again -> an immediate
-refresh plus a fresh timer (`onCleanup` still clears whatever timer is live).
-One action (`togglePill`) flips the store with `update` and re-applies the
-visibility - the new state is computed BEFORE the write and passed into the
-re-apply step, so the poll lifecycle never depends on reading the store back
-right after writing it (the host applies writes in call order; a read-back
-after a write is not part of the documented contract). Both entries wrap the
-action lazily (`run: () => togglePill()`): a bare property reference would be
-dereferenced while the factory object is built, and the host's first
-factory run is not contractually deferred past `setup`, where the const is
-not initialized yet. The + menu item ("Usage pill") and the `/pill` slash
-command ("Toggle usage pill") both run it. The SDK's + menu item has no
-checkmark field, so the current state rides in the item's muted
-`description` detail ("Shown"/"Hidden"). The TUI is untouched: the composer
-capsule keeps rendering per data, as in 2.1.1. Moving the pill is not
-supported - its position is fixed by the host's composer pill region, which
-exposes no alignment API.
+The Desktop pill's visibility (issue #1) is a persisted GLOBAL store: the
+manifest declares it (`[[stores]]` name `pill`, the `server-write` capability)
+and `gui/init.js` opens it as `Store.Value("pill", { visible: true })`. The
+host loads declared global stores BEFORE setup and keeps them in its Storage,
+so the choice survives a Desktop restart. The pill is always REGISTERED; its
+`show()` reads `pillStore.Get().visible` on every call and returns `undefined`
+while hidden or while the pill's measured session differs from the composer's
+(`pillSlot.sessionID !== props.sessionId`), and the same visibility drives the
+5 s poll through `applyPillVisibility()`: hidden -> `stopPillPoll()` and the
+label slot cleared; shown again -> an immediate refresh plus a fresh timer.
+One action (`togglePill`) computes the next state, writes it with
+`pillStore.Set({ visible: next })` and re-applies the visibility with the
+PRE-COMPUTED value (`applyPillVisibility(next)`) - the poll lifecycle never
+depends on reading the store back right after writing it (the VM applies
+writes immediately; a read-back after a write is not part of the documented
+contract). Two entries wrap the action lazily (`run: () => togglePill()`) and
+the window stops both polls through `ctx.Disposing.Connect`. The + menu
+item ("Usage pill"), the `/pill` slash command ("Toggle usage pill") and the
+pill's own click popover all run it - the popover is a `renderMenu` ui tree
+whose toggle button binds `onPress: () => togglePill()` (the 2.6.3 runtime
+never builds a popover from the types' `rows` field - binary-verified; gate
+(h) drives the tree and T102 pins all three lazy bindings). The SDK's + menu
+item has no checkmark field, so the current state
+rides in the item's muted `detail()` string ("Shown"/"Hidden"). The TUI is
+untouched: the composer capsule keeps rendering per data, as in 2.1.1. Moving
+the pill is not supported - its position is fixed by the host's composer pill
+region, which exposes no alignment API.
 
 ## The media category (2.1.3)
 
@@ -411,10 +413,11 @@ actually re-renders.
 
 ## Desktop RPC contract
 
-A Desktop window has no filesystem access, so the server part registers an
-**RPC contract** (`lib/rpc.js`, id `context-indicator`, method `family`) that
-answers with the root session plus every descendant; the GUI calls it through
-`ctx.client.rpc()` and the contract is published as the `./rpc` export. Only the
+A Desktop window runs in the plugin VM with no filesystem access, so the
+server part registers an **RPC contract** (`lib/rpc.js`, id
+`context-indicator`, method `family`) that answers with the root session plus
+every descendant; the GUI calls it through the host's `Server.RpcAsync`
+channel and the contract is published as the `./rpc` export. Only the
 row KEYS are pinned (a literal list, enforced by gate T30); the output schemas
 set `additionalProperties: true` so a newer server adding a field cannot make an
 older window fail validation, and a freshly added key stays optional on the wire
@@ -511,13 +514,33 @@ rebuilt on every poll.
 The TUI panel reads the env directly and prints `[s: all sessions]` next to its
 tail (the `s` picker is uncapped).
 
-Since 2.6.0 the host no longer exports the GUI build preset and types, so the
-legacy copies are vendored under `types/legacy-gui/` (FROZEN, verbatim from
-`@opencode/plugin@2.5.1`): `tsconfig.gui.json` maps `@opencode/plugin/gui` to
-them for the typecheck and `vite.gui.config.mjs` imports the `gui()` build
-preset from them. The provided-module list inside is frozen at 2.5.1 and must
-be re-verified against every host bump until the GUI migration (backlog OI-2)
-removes the dependency.
+Since 2.2.0 the GUI part is a **Psychoscript plugin** (backlog OI-2 done): the
+host loads it from a manifest - `gui/plugin.toml` (id `context-indicator`,
+contract `1.20`, `server-write` capability, one declared `pill` store) plus the
+plain CommonJS entry `gui/init.js` and its local `./` port copies of
+`lib/format.js`, `lib/name-color.js` and `lib/category-color.js` (`lib/*.js`
+are ESM and cannot be `require()`d inside the VM). The VM binds `require()` to
+the allowlisted host modules (`@opencode/plugin`, `@opencode/ui`,
+`@rune/signal`) and plugin-local `./` files only - no Node built-ins, no
+renderer libraries - and gives a window no filesystem access, which is why the
+server part exposes the RPC contract instead. There is no build step: what
+ships is what the VM parses. The publish gate enforces the format - (g)
+validates the manifest against the shipped `plugin.schema.json` (version equal
+to `package.json`'s, contract pinned, CJS-only sources, the require allowlist,
+`ROW_PROPERTIES` == `DESKTOP_ROW_KEYS`) and (h) runs `setup()` against a fake
+window context (see the README gate table). The typecheck (`tsconfig.gui.json`)
+uses the authoring config shipped with `@opencode/plugin` (`checkJs` over
+`gui/*.js`); the legacy vendored preset/types (`types/legacy-gui/`,
+`vite.gui.config.mjs`) are gone.
+
+Host compatibility by plugin release (published releases; the local
+2.1.5-2.1.25 dev train was never published and folded into 2.2.0):
+
+| Plugin release | Desktop GUI | Server + TUI |
+| --- | --- | --- |
+| 2.2.0+ | Psychoscript manifest (contract 1.20): Desktop 2.6.0-2.6.4 (1.20/1.21/1.22 hosts, a newer minor only warns). Dead on Desktop < 2.6.0 - no Psychoscript loader (upstream #70889); only the GUI is lost there. | host >= 2.0.16 (server) / >= 2.2.3 (TUI); verified through 2.6.4 / OpenTUI 0.9.18 |
+| <= 2.1.4 | Prebuilt Electron bundle: Desktop <= 2.5.x. Dead on Desktop 2.6.0+ - the host refuses the bundle (loader warnings, no surfaces). | the same minimums, unaffected by the GUI cutoff |
+| 1.x | no Desktop GUI part | V1 >= 1.18.29; the TUI surfaces (plugin >= 1.8.0) need the matching OpenTUI generation |
 
 ## `state.json` fields
 

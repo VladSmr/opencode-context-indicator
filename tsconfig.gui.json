@@ -1,19 +1,9 @@
 {
+  "//": "Typecheck of the Psychoscript plugin sources (gui/, 2.2.0). Extends the authoring config shipped with @opencode/plugin/gui-experimental: it brings the ambient plugin contract (opencode.d.ts), the @opencode/plugin / @opencode/ui / @rune/ui module maps, module Preserve + Bundler resolution for CJS-in-the-VM, and types: [] (the VM has no Node globals). The override list below replaces the template's ${configDir} globs so only the plugin folder is checked, keeps checkJs on, and pins strict:false (the 2.6.4 authoring template defaults to strict, which floods untyped plain-JS sources; the effective checking semantics are unchanged by the upgrade - checkJs on, strict off).",
+  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
   "compilerOptions": {
-    "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "paths": {
-      "@opencode/plugin/gui": ["./types/legacy-gui/index.d.ts"]
-    },
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true,
-    "allowJs": true,
-    "types": []
+    "checkJs": true,
+    "strict": false
   },
-  "include": ["gui/**/*.ts", "gui/**/*.tsx"]
+  "include": ["gui/**/*.js"]
 }
